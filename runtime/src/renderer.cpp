@@ -116,6 +116,11 @@ VkCommandPool g_pool = VK_NULL_HANDLE;
 Frame g_frames[kFramesInFlight];
 uint32_t g_frame = 0;
 uint64_t g_frame_counter = 0;
+// Frame traced by TOV_GPU_TRACE=<frame> (default 150).
+uint64_t TraceFrame() {
+    static const uint64_t f = [] { const char* e = getenv("TOV_GPU_TRACE"); return e && atoi(e) > 0 ? uint64_t(atoi(e)) : uint64_t(150); }();
+    return f;
+}
 bool g_frame_open = false;
 VkDescriptorSetLayout g_set0_layout = VK_NULL_HANDLE, g_set1_layout = VK_NULL_HANDLE;
 VkPipelineLayout g_pipeline_layout = VK_NULL_HANDLE;
@@ -1052,6 +1057,30 @@ float F32(uint32_t bits) {
 }  // namespace
 
 // ---- public interface ------------------------------------------------------------------------------------------------
+// Without EDRAM the surfaces that share an EDRAM base are separate images. A rect-list fill (the title's clear) drawn
+// into one of them must also clear the others, otherwise a surface laid out differently keeps its previous frame:
+// the colour of pixel (0,0) is stretched over every other target of the same base.
+void ClearAliasedTargets(bool is_fill, const TargetSet& t) {
+    if (!is_fill || !t.color[0]) return;
+    const RtKey& k = t.color_key[0];
+    std::vector<Image*> victims;
+    for (auto& [other, img] : g_color_rts)
+        if (other.base == k.base && &img != t.color[0] && (other.pitch != k.pitch || other.format != k.format || other.msaa != k.msaa)) victims.push_back(&img);
+    if (victims.empty()) return;
+    EndRendering();
+    Image& src = *t.color[0];
+    Barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    for (Image* v : victims) {
+        Barrier(*v, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = {1, 1, 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstOffsets[1] = {int32_t(v->width), int32_t(v->height), 1};
+        vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    }
+}
+
 void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_type, uint32_t num_indices, const IndexBuffer* index) {
     if (!Init()) return;
     BeginFrame();
@@ -1182,7 +1211,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
             raw = xenos::GpuSwap(raw, vf.endian);
             memcpy(dst + 4 * w, &raw, 4);
         }
-        if (getenv("TOV_GPU_TRACE") && g_frame_counter == 150) {
+        if (getenv("TOV_GPU_TRACE") && g_frame_counter == TraceFrame()) {
             fprintf(stderr, "[vb f150] fc %u addr %08x size %u endian %u:", vb.fetch_constant, vf.address * 4, unsigned(vf.size), unsigned(vf.endian));
             for (uint32_t w = 0; w < std::min<uint32_t>(vf.size, 24); ++w) { float fl; memcpy(&fl, dst + 4 * w, 4); fprintf(stderr, " %g", fl); }
             fprintf(stderr, "\n");
@@ -1273,10 +1302,10 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sr.stencilmask);
     vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sr.stencilwritemask);
     static const bool trace = getenv("TOV_GPU_TRACE") != nullptr;
-    if (trace && g_frame_counter >= 150 && g_frame_counter < 152)
+    if (trace && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[draw f%llu] rt0 base %u pitch %u fmt %u msaa %u | ", (unsigned long long)g_frame_counter, targets.color_key[0].base, targets.color_key[0].pitch,
                 targets.color_key[0].format, targets.color_key[0].msaa);
-    if (trace && g_frame_counter >= 150 && g_frame_counter < 152)
+    if (trace && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[draw f%llu] vs %016llx ps %016llx prim %u n %u idx %d rt %ux%u written %x viewport %.0f,%.0f %.0fx%.0f z %.2f-%.2f scissor %d,%d %ux%u cull %u blend0 %u mask %x depth %d/%d samplers %zu\n",
                 (unsigned long long)g_frame_counter, (unsigned long long)vs->hash, (unsigned long long)ps->hash, prim_type, num_indices, index ? 1 : 0, targets.w, targets.h,
                 written, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth, scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height, key.cull,
@@ -1291,6 +1320,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     } else {
         vkCmdDraw(cmd, draw_count, 1, uint32_t(vertex_offset), 0);
     }
+    ClearAliasedTargets(rect && ps->samplers.empty(), targets);
 }
 
 void Resolve() {
@@ -1329,7 +1359,7 @@ void Resolve() {
     const uint32_t width = uint32_t(x1 - x0), height = uint32_t(y1 - y0);
     const uint32_t pitch = std::max<uint32_t>(surf.surface_pitch, 8);
     const bool is_depth = ctl.copy_src_select >= 4;
-    if (getenv("TOV_GPU_TRACE") && g_frame_counter >= 150 && g_frame_counter < 152) {
+    if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[ctl.copy_src_select & 3]);
         fprintf(stderr, "[resolve f%llu] src %u rt base %u pitch %u fmt %u msaa %u rect %d,%d %ux%u dest %08x colorclear %u depthclear %u cmd %u\n", (unsigned long long)g_frame_counter,
                 unsigned(ctl.copy_src_select), unsigned(ci.color_base), pitch, unsigned(ci.color_format), unsigned(surf.msaa_samples), x0, y0, width, height,
@@ -1449,13 +1479,16 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     sc_barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     static const char* shot_path = getenv("TOV_SCREENSHOT");
     static const uint64_t shot_frame = getenv("TOV_SCREENSHOT_FRAME") ? strtoull(getenv("TOV_SCREENSHOT_FRAME"), nullptr, 10) : 120;
+    // TOV_SCREENSHOT_EVERY=N also captures every N-th frame from TOV_SCREENSHOT_FRAME on; a "%u" in the path takes the frame number.
+    static const uint64_t shot_every = getenv("TOV_SCREENSHOT_EVERY") ? strtoull(getenv("TOV_SCREENSHOT_EVERY"), nullptr, 10) : 0;
+    const bool shot_now = shot_path && (g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
     VkDeviceSize shot_off = 0;
     uint32_t shot_w = 0, shot_h = 0;
     bool shot_rgba = true;
     if (it != g_resolved.end()) {
         Image& src = it->second;
         Barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        if (shot_path && g_frame_counter == shot_frame) {
+        if (shot_now) {
             shot_w = src.width; shot_h = src.height;
             uint8_t* p = RingAlloc(VkDeviceSize(shot_w) * shot_h * 4, 16, &shot_off);
             (void)p;
@@ -1482,7 +1515,9 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     SubmitFrame(true, true);
     if (shot_w) {
         VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
-        FILE* o = fopen(shot_path, "wb");
+        char shot_name[512];
+        snprintf(shot_name, sizeof shot_name, shot_path, (unsigned)g_frame_counter);
+        FILE* o = fopen(shot_name, "wb");
         if (o) {
             fprintf(o, "P6\n%u %u\n255\n", shot_w, shot_h);
             for (uint32_t i = 0; i < shot_w * shot_h; ++i) {
@@ -1491,7 +1526,7 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
                 fwrite(rgb, 1, 3, o);
             }
             fclose(o);
-            fprintf(stderr, "[tov] screenshot of frame %llu written to %s (%ux%u%s)\n", (unsigned long long)g_frame_counter, shot_path, shot_w, shot_h, shot_rgba ? "" : ", not RGBA8");
+            fprintf(stderr, "[tov] screenshot of frame %llu written to %s (%ux%u%s)\n", (unsigned long long)g_frame_counter, shot_name, shot_w, shot_h, shot_rgba ? "" : ", not RGBA8");
         }
     }
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

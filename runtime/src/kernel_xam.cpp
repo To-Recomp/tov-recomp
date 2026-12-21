@@ -1,6 +1,9 @@
 // XAM (user, content, locale, loader) and a few xboxkrnl/Xex imports with no real backend yet: they report "no user, no
 // device, English/Japanese console" so the game continues. GPL v3, see ../../LICENSE.
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 #include <cstring>
 #include <unistd.h>
 
@@ -102,7 +105,26 @@ PPC_FUNC(__imp__RtlCompareStringN) {
 // ---- audio: contexts and render-driver clients are created and ignored (no sound yet)
 PPC_FUNC(__imp__XMACreateContext) { Store32(ctx.r3.u32, AllocVirtual(0x1000, 0x1000)); Ret(ctx, 0); }
 PPC_FUNC(__imp__XMAReleaseContext) {}
-PPC_FUNC(__imp__XAudioRegisterRenderDriverClient) { if (ctx.r4.u32) Store32(ctx.r4.u32, 0x61); Ret(ctx, 0); }
+// XAudioRegisterRenderDriverClient(&{callback, argument}, &handle): the console calls the guest callback whenever the audio
+// hardware wants the next frame of 256 samples at 48 kHz (every 5.33 ms); the title's audio thread waits on it. There is no
+// audio output yet, so frames are only paced.
+PPC_FUNC(__imp__XAudioRegisterRenderDriverClient) {
+    const uint32_t callback = Load32(ctx.r3.u32), argument = Load32(ctx.r3.u32 + 4);
+    static std::atomic<uint32_t> clients{0};
+    const uint32_t index = clients.fetch_add(1);
+    if (ctx.r4.u32) Store32(ctx.r4.u32, 0x41550000 | (index + 1));
+    std::thread([callback, argument] {
+        PPCFunc* fn = FunctionAt(callback);
+        if (!fn) return;
+        auto next = std::chrono::steady_clock::now();
+        for (;;) {
+            next += std::chrono::microseconds(5333);
+            std::this_thread::sleep_until(next);
+            CallGuest(fn, argument, 0, 4);
+        }
+    }).detach();
+    Ret(ctx, 0);
+}
 PPC_FUNC(__imp__XAudioUnregisterRenderDriverClient) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume) { Ret(ctx, 0); }

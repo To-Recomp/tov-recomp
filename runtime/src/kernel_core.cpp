@@ -1,4 +1,8 @@
 // Memory, synchronisation and thread-local-storage imports of xboxkrnl. GPL v3, see ../../LICENSE.
+#include <memory>
+#include <vector>
+#include <unistd.h>
+#include <map>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -15,13 +19,24 @@ inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
 
 // Critical sections: the guest structure is not used; a host recursive mutex is keyed by its guest address.
 std::mutex g_cs_map_mutex;
-std::map<uint32_t, std::recursive_mutex>& CsMap() {
-    static std::map<uint32_t, std::recursive_mutex> m;
+std::map<uint32_t, std::unique_ptr<std::recursive_mutex>>& CsMap() {
+    static std::map<uint32_t, std::unique_ptr<std::recursive_mutex>> m;
     return m;
 }
 std::recursive_mutex& Cs(uint32_t guest) {
     std::lock_guard<std::mutex> lock(g_cs_map_mutex);
-    return CsMap()[guest];  // std::map nodes are stable
+    auto& slot = CsMap()[guest];
+    if (!slot) slot = std::make_unique<std::recursive_mutex>();
+    return *slot;
+}
+// RtlInitializeCriticalSection on an address that held a section: the guest freed the old one (possibly still locked,
+// the structure is simply reused), so the new section starts unlocked. The old mutex stays alive for threads still in it.
+void CsReset(uint32_t guest) {
+    static std::vector<std::unique_ptr<std::recursive_mutex>> graveyard;
+    std::lock_guard<std::mutex> lock(g_cs_map_mutex);
+    auto& slot = CsMap()[guest];
+    if (slot) graveyard.push_back(std::move(slot));
+    slot = std::make_unique<std::recursive_mutex>();
 }
 
 std::mutex g_tls_mutex;
@@ -63,8 +78,28 @@ PPC_FUNC(__imp__HalReturnToFirmware) {
     exit(3);
 }
 
-PPC_FUNC(__imp__RtlInitializeCriticalSection) { tov::Cs(ctx.r3.u32); Ret(ctx, 0); }
-PPC_FUNC(__imp__RtlEnterCriticalSection) { tov::Cs(ctx.r3.u32).lock(); Ret(ctx, 0); }
+PPC_FUNC(__imp__RtlInitializeCriticalSection) { tov::CsReset(ctx.r3.u32); Ret(ctx, 0); }
+// Last acquirer of each critical section (guest address -> host thread id, call site), for contention diagnostics.
+static std::mutex g_cs_owner_mutex;
+static std::map<uint32_t, std::pair<pid_t, uint64_t>> g_cs_owner;
+PPC_FUNC(__imp__RtlEnterCriticalSection) {
+    auto& m = tov::Cs(ctx.r3.u32);
+    if (!m.try_lock()) {
+        // Wait in slices so a lock that never frees is reported with its last owner instead of hanging silently.
+        for (int waited = 0;; ++waited) {
+            if (m.try_lock()) break;
+            usleep(1000);
+            if (waited == 3000) {
+                std::lock_guard<std::mutex> l(g_cs_owner_mutex);
+                auto o = g_cs_owner[ctx.r3.u32];
+                fprintf(stderr, "[tov] critical section 0x%08x held for 3 s: waiter tid %d lr 0x%llx, last owner tid %d lr 0x%llx\n", ctx.r3.u32,
+                        int(gettid()), (unsigned long long)ctx.lr, int(o.first), (unsigned long long)o.second);
+            }
+        }
+    }
+    { std::lock_guard<std::mutex> l(g_cs_owner_mutex); g_cs_owner[ctx.r3.u32] = {gettid(), ctx.lr}; }
+    Ret(ctx, 0);
+}
 PPC_FUNC(__imp__RtlLeaveCriticalSection) { tov::Cs(ctx.r3.u32).unlock(); Ret(ctx, 0); }
 PPC_FUNC(__imp__RtlTryEnterCriticalSection) { Ret(ctx, tov::Cs(ctx.r3.u32).try_lock() ? 1 : 0); }
 

@@ -186,6 +186,8 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         } break;
         case xenos::PM4_REG_TO_MEM: {
             const uint32_t reg = s.Read(), addr = s.Read();
+            static const bool pktlog = getenv("TOV_GPU_PKTLOG") != nullptr;
+            if (pktlog) Log("REG_TO_MEM reg 0x%x -> 0x%08x value 0x%x\n", reg, addr, reg < kRegisterCount ? g_regs[reg] : 0);
             GpuStore(addr, reg < kRegisterCount ? g_regs[reg] : 0);
         } break;
         case xenos::PM4_MEM_WRITE: {
@@ -206,6 +208,8 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         case xenos::PM4_EVENT_WRITE_SHD: {
             const uint32_t initiator = s.Read(), address = s.Read(), value = s.Read();
             WriteRegister(XE_GPU_REG_VGT_EVENT_INITIATOR, initiator & 0x3F);
+            static const bool pktlog = getenv("TOV_GPU_PKTLOG") != nullptr;
+            if (pktlog) Log("EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%x\n", initiator, address, value);
             GpuStore(address, (initiator >> 31) & 1 ? uint32_t(g_swaps.load()) : value);
         } break;
         case xenos::PM4_EVENT_WRITE_EXT: {
@@ -320,7 +324,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
                 const auto now = std::chrono::steady_clock::now();
                 if (next > now) std::this_thread::sleep_until(next);
                 else if (now - next > std::chrono::milliseconds(100)) next = now;
-                if (n <= 5 || n % 600 == 0) Log("swap %llu front 0x%08x %ux%u\n", (unsigned long long)n, front, w, h);
+                if (n <= 5 || n % 120 == 0) Log("swap %llu front 0x%08x %ux%u\n", (unsigned long long)n, front, w, h);
             }
         } break;
         default:
@@ -362,6 +366,9 @@ void Run() {
     for (;;) {
         const uint32_t wptr = Load32(kWptrRegister) % g_ring_dwords;
         if (g_rptr == wptr) {
+            static const bool pktlog = getenv("TOV_GPU_PKTLOG") != nullptr;
+            static uint32_t last_logged = ~0u;
+            if (pktlog && last_logged != wptr) { last_logged = wptr; Log("CP idle at wptr %u\n", wptr); }
             if (g_writeback) Store32(g_writeback, g_rptr);
             std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
@@ -377,7 +384,7 @@ void Run() {
 
 void InitializeRingBuffer(uint32_t guest_base, uint32_t size_log2) {
     g_ring = guest_base;
-    g_ring_dwords = (1u << size_log2) / 4;
+    g_ring_dwords = (1u << (size_log2 + 3)) / 4;  // size_log2 counts qwords
     g_rptr = 0;
     Log("ring buffer at 0x%08x, %u dwords\n", g_ring, g_ring_dwords);
 }
