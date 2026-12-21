@@ -22,6 +22,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from ps3iso import Iso9660
 from xiso import XGD_MAGIC, Xdvdfs  # noqa: F401  (XGD_MAGIC re-exported for tests)
 
 DISC_EXT, NSP_EXT, PKG_EXT, XEX_EXT = {".iso"}, {".nsp"}, {".pkg"}, {".xex"}
@@ -102,54 +103,6 @@ def xbox360_header(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- PS3
-
-
-class Iso9660:
-    """Read-only ISO 9660 over a 2048-byte-sector image."""
-
-    def __init__(self, path: Path):
-        self.f = path.open("rb")
-        pvd = self.read_sector(16)
-        if pvd[1:6] != b"CD001":
-            raise ValueError("no ISO 9660 volume")
-        self.volume = pvd[40:72].decode("ascii", "replace").strip()
-        self.root = struct.unpack_from("<I", pvd, 156 + 2)[0], struct.unpack_from("<I", pvd, 156 + 10)[0]
-
-    def read_sector(self, n: int) -> bytes:
-        self.f.seek(n * SECTOR)
-        return self.f.read(SECTOR)
-
-    def _entries(self, lba: int, size: int):
-        data = b"".join(self.read_sector(lba + i) for i in range((size + SECTOR - 1) // SECTOR))[:size]
-        pos = 0
-        while pos < len(data):
-            n = data[pos]
-            if n == 0:
-                pos = (pos // SECTOR + 1) * SECTOR
-                continue
-            rec = data[pos : pos + n]
-            name = rec[33 : 33 + rec[32]].decode("ascii", "replace").split(";")[0]
-            yield name, struct.unpack_from("<I", rec, 2)[0], struct.unpack_from("<I", rec, 10)[0]
-            pos += n
-
-    def find(self, path: str):
-        lba, size = self.root
-        for part in (p for p in path.upper().replace("\\", "/").split("/") if p):
-            for name, elba, esize in self._entries(lba, size):
-                if name.upper() == part:
-                    lba, size = elba, esize
-                    break
-            else:
-                return None
-        return lba, size
-
-    def read_file(self, path: str, limit: int | None = None) -> bytes | None:
-        loc = self.find(path)
-        if loc is None:
-            return None
-        lba, size = loc
-        size = min(size, limit) if limit else size
-        return b"".join(self.read_sector(lba + i) for i in range((size + SECTOR - 1) // SECTOR))[:size]
 
 
 def sfo_fields(sfo: bytes, wanted: set[str]) -> dict:
