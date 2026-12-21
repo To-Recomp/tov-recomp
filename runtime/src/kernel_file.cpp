@@ -184,6 +184,12 @@ PPC_FUNC(__imp__NtReadFile) {
     }
     const uint32_t status = (n == 0 && len) ? kStatusEndOfFile : kStatusSuccess;
     IoStatus(ctx.r7.u32, status, uint32_t(n));
+    Log("NtReadFile 0x%x len %u -> %lld event 0x%x apc 0x%x\n", ctx.r3.u32, len, (long long)n, ctx.r4.u32, ctx.r5.u32);
+    // Reads complete synchronously; async callers are notified through the event and the APC routine.
+    if (ctx.r4.u32) SignalEventHandle(ctx.r4.u32);
+    if (ctx.r5.u32) {
+        if (PPCFunc* apc = FunctionAt(ctx.r5.u32)) CallGuest(apc, ctx.r6.u32, ctx.r7.u32);
+    }
     Ret(ctx, status);
 }
 

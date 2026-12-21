@@ -41,6 +41,7 @@ void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 extern bool g_log;
 
 // Runs a guest function on a fresh thread context with its own stack and TLS block; returns r3.
+void SignalEventHandle(uint32_t handle);
 uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0);
 // Recompiled function at a guest address, or nullptr.
 PPCFunc* FunctionAt(uint32_t guest);

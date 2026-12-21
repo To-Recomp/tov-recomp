@@ -15,7 +15,7 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/gpu.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR})
 target_compile_options(tov PRIVATE -march=x86-64-v3 -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).

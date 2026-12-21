@@ -4,6 +4,7 @@
 #include <chrono>
 #include <thread>
 
+#include "gpu.h"
 #include "guest.h"
 
 using namespace tov;
@@ -52,10 +53,27 @@ PPC_FUNC(__imp__VdSetDisplayMode) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdPersistDisplay) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) {}
-PPC_FUNC(__imp__VdInitializeRingBuffer) { Log("VdInitializeRingBuffer base 0x%08x log2size %u\n", ctx.r3.u32, ctx.r4.u32); }
-PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack) { Log("VdEnableRingBufferRPtrWriteBack 0x%08x\n", ctx.r3.u32); }
+PPC_FUNC(__imp__VdInitializeRingBuffer) {
+    Log("VdInitializeRingBuffer base 0x%08x log2size %u\n", ctx.r3.u32, ctx.r4.u32);
+    gpu::InitializeRingBuffer(0xA0000000u | (ctx.r3.u32 & 0x1FFFFFFF), ctx.r4.u32);
+}
+PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack) {
+    Log("VdEnableRingBufferRPtrWriteBack 0x%08x\n", ctx.r3.u32);
+    gpu::EnableWriteBack(0xA0000000u | (ctx.r3.u32 & 0x1FFFFFFF));
+    gpu::Start();
+}
 PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) {}
-PPC_FUNC(__imp__VdSwap) { Log("VdSwap\n"); }
+// VdSwap(cmd_buffer, fetch_ptr, unk, frontbuffer_ptr, format_ptr, colorspace_ptr, width_ptr, height_ptr):
+// the kernel fills the 64 reserved dwords at cmd_buffer with a XE_SWAP packet that the command processor executes.
+PPC_FUNC(__imp__VdSwap) {
+    const uint32_t buf = ctx.r3.u32;
+    Store32(buf + 0, 0xC0030000u | (0x64u << 8));  // type 3, 4 body dwords, XE_SWAP
+    Store32(buf + 4, 0x4C4F5753u);                  // 'SWAP'
+    Store32(buf + 8, Load32(ctx.r6.u32));           // front buffer
+    Store32(buf + 12, Load32(ctx.r9.u32));          // width
+    Store32(buf + 16, Load32(ctx.r10.u32));         // height
+    for (uint32_t i = 5; i < 64; ++i) Store32(buf + 4 * i, 0x80000000u);  // type-2 NOPs
+}
 
 // VdSetGraphicsInterruptCallback(callback, user data): starts a 60 Hz vertical-blank source.
 PPC_FUNC(__imp__VdSetGraphicsInterruptCallback) {

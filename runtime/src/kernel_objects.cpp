@@ -70,6 +70,38 @@ uint32_t Wait(KObject& o, uint32_t timeout_ptr) {
     return kStatusSuccess;
 }
 
+// Dispatcher objects initialised by guest code (KEVENT/KSEMAPHORE inline initialisation): the guest memory is the state,
+// one global mutex and condition variable order all access. Types: 0 notification event, 1 synchronisation event, 5 semaphore.
+std::mutex g_disp_mutex;
+std::condition_variable g_disp_cv;
+
+bool IsHandleObject(uint32_t addr) {
+    std::lock_guard<std::mutex> lock(g_table_mutex);
+    return g_guest_objects.count(addr) != 0;
+}
+
+int32_t Signal(uint32_t addr) { return static_cast<int32_t>(Load32(addr + 4)); }
+
+// Consumes one signal if the object is signalled; caller holds g_disp_mutex.
+bool TryAcquire(uint32_t addr) {
+    if (Signal(addr) <= 0) return false;
+    const uint8_t type = Ptr<uint8_t>(addr)[0];
+    if (type == 1) Store32(addr + 4, 0);
+    else if (type == 5) Store32(addr + 4, Signal(addr) - 1);
+    return true;
+}
+
+uint32_t WaitDispatcher(uint32_t addr, uint32_t timeout_ptr) {
+    std::unique_lock<std::mutex> lock(g_disp_mutex);
+    if (timeout_ptr == 0) {
+        g_disp_cv.wait(lock, [&] { return TryAcquire(addr); });
+        return kStatusSuccess;
+    }
+    const int64_t t = static_cast<int64_t>(Load64(timeout_ptr));
+    const auto dur = std::chrono::nanoseconds(t < 0 ? -t * 100 : 0);
+    return g_disp_cv.wait_for(lock, dur, [&] { return TryAcquire(addr); }) ? kStatusSuccess : kStatusTimeout;
+}
+
 uint32_t GuestObjectFor(uint32_t handle) {
     std::lock_guard<std::mutex> lock(g_table_mutex);
     auto it = g_handles.find(handle);
@@ -88,6 +120,7 @@ uint32_t GuestObjectFor(uint32_t handle) {
 using tov::Find;
 using tov::KObject;
 using tov::Load32;
+using tov::Ptr;
 using tov::NewHandle;
 using tov::Store32;
 
@@ -99,11 +132,23 @@ PPC_FUNC(__imp__NtCreateEvent) {
     o->kind = KObject::Event;
     o->manual_reset = ctx.r5.u32 == 0;
     o->signaled = ctx.r6.u32 != 0;
-    Store32(ctx.r3.u32, NewHandle(o));
+    const uint32_t h = NewHandle(o);
+    tov::Log("NtCreateEvent -> 0x%x manual=%d lr 0x%llx\n", h, o->manual_reset, (unsigned long long)ctx.lr);
+    Store32(ctx.r3.u32, h);
     Ret(ctx, tov::kStatusSuccess);
 }
 
+namespace tov {
+void SignalEventHandle(uint32_t handle) {
+    auto o = Find(handle);
+    if (!o) return;
+    { std::lock_guard<std::mutex> lock(o->m); o->signaled = true; }
+    o->cv.notify_all();
+}
+}  // namespace tov
+
 PPC_FUNC(__imp__NtSetEvent) {
+    tov::Log("NtSetEvent 0x%x lr 0x%llx\n", ctx.r3.u32, (unsigned long long)ctx.lr);
     auto o = Find(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
     {
@@ -120,6 +165,13 @@ static std::shared_ptr<KObject> FromGuestObject(uint32_t addr) {
     return addr ? Find(Load32(addr)) : nullptr;
 }
 PPC_FUNC(__imp__KeSetEvent) {
+    if (!tov::IsHandleObject(ctx.r3.u32)) {
+        std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
+        const int32_t previous = tov::Signal(ctx.r3.u32);
+        Store32(ctx.r3.u32 + 4, 1);
+        tov::g_disp_cv.notify_all();
+        return Ret(ctx, uint32_t(previous));
+    }
     auto o = FromGuestObject(ctx.r3.u32);
     if (o) {
         { std::lock_guard<std::mutex> lock(o->m); o->signaled = true; }
@@ -128,6 +180,12 @@ PPC_FUNC(__imp__KeSetEvent) {
     Ret(ctx, 0);
 }
 PPC_FUNC(__imp__KeResetEvent) {
+    if (!tov::IsHandleObject(ctx.r3.u32)) {
+        std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
+        const int32_t previous = tov::Signal(ctx.r3.u32);
+        Store32(ctx.r3.u32 + 4, 0);
+        return Ret(ctx, uint32_t(previous));
+    }
     auto o = FromGuestObject(ctx.r3.u32);
     if (o) { std::lock_guard<std::mutex> lock(o->m); o->signaled = false; }
     Ret(ctx, 0);
@@ -139,12 +197,15 @@ PPC_FUNC(__imp__NtCreateSemaphore) {
     o->kind = KObject::Semaphore;
     o->count = static_cast<int32_t>(ctx.r5.u32);
     o->max = static_cast<int32_t>(ctx.r6.u32);
-    Store32(ctx.r3.u32, NewHandle(o));
+    const uint32_t h = NewHandle(o);
+    tov::Log("NtCreateSemaphore -> 0x%x lr 0x%llx\n", h, (unsigned long long)ctx.lr);
+    Store32(ctx.r3.u32, h);
     Ret(ctx, tov::kStatusSuccess);
 }
 
 // NtReleaseSemaphore(handle, count, previous count*)
 PPC_FUNC(__imp__NtReleaseSemaphore) {
+    tov::Log("NtReleaseSemaphore 0x%x count %u lr 0x%llx\n", ctx.r3.u32, ctx.r4.u32, (unsigned long long)ctx.lr);
     auto o = Find(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
     {
@@ -172,11 +233,14 @@ PPC_FUNC(__imp__NtClose) {
 PPC_FUNC(__imp__NtWaitForSingleObjectEx) {
     auto o = Find(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
+    tov::Log("NtWait 0x%x timeout=%u lr 0x%llx\n", ctx.r3.u32, ctx.r6.u32, (unsigned long long)ctx.lr);
     Ret(ctx, tov::Wait(*o, ctx.r6.u32));
 }
 
 // KeWaitForSingleObject(object*, reason, mode, alertable, timeout*)
 PPC_FUNC(__imp__KeWaitForSingleObject) {
+    tov::Log("KeWait 0x%x timeout=0x%x lr 0x%llx\n", ctx.r3.u32, ctx.r7.u32, (unsigned long long)ctx.lr);
+    if (!tov::IsHandleObject(ctx.r3.u32)) return Ret(ctx, tov::WaitDispatcher(ctx.r3.u32, ctx.r7.u32));
     auto o = FromGuestObject(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
     Ret(ctx, tov::Wait(*o, ctx.r7.u32));
@@ -217,7 +281,9 @@ PPC_FUNC(__imp__ExCreateThread) {
         { std::lock_guard<std::mutex> lock(raw->m); raw->exit_code = r; raw->finished = true; }
         raw->cv.notify_all();
     });
-    Store32(ctx.r3.u32, NewHandle(o));
+    const uint32_t h = NewHandle(o);
+    tov::Log("ExCreateThread -> 0x%x start 0x%08x routine 0x%08x suspended=%d lr 0x%llx\n", h, startup, routine, int(o->suspended), (unsigned long long)ctx.lr);
+    Store32(ctx.r3.u32, h);
     Ret(ctx, tov::kStatusSuccess);
 }
 
@@ -251,4 +317,52 @@ PPC_FUNC(__imp__KeQuerySystemTime) {
     const int64_t unix_ns = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
     tov::Store64(ctx.r3.u32, uint64_t(unix_ns / 100) + 116444736000000000ull);
     Ret(ctx, 0);
+}
+
+// KeInitializeSemaphore(sem, count, limit)
+PPC_FUNC(__imp__KeInitializeSemaphore) {
+    const uint32_t p = ctx.r3.u32;
+    std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
+    Ptr<uint8_t>(p)[0] = 5;
+    Store32(p + 4, ctx.r4.u32);
+    Store32(p + 0x10, ctx.r5.u32);
+}
+// KeReleaseSemaphore(sem, increment, adjustment, wait): returns the previous count
+PPC_FUNC(__imp__KeReleaseSemaphore) {
+    std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
+    const int32_t previous = tov::Signal(ctx.r3.u32);
+    Store32(ctx.r3.u32 + 4, uint32_t(previous + int32_t(ctx.r5.u32)));
+    tov::g_disp_cv.notify_all();
+    Ret(ctx, uint32_t(previous));
+}
+// KeWaitForMultipleObjects(count, objects**, wait type (0 all, 1 any), reason, mode, alertable, timeout*, wait block*)
+PPC_FUNC(__imp__KeWaitForMultipleObjects) {
+    const uint32_t count = ctx.r3.u32, list = ctx.r4.u32, any = ctx.r5.u32 == 1, timeout = ctx.r9.u32;
+    for (;;) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t obj = Load32(list + 4 * i);
+            if (tov::IsHandleObject(obj)) {  // handle-backed objects: wait on the first one only
+                auto o = FromGuestObject(obj);
+                if (o) return Ret(ctx, tov::Wait(*o, timeout) == tov::kStatusSuccess ? i : tov::kStatusTimeout);
+            }
+        }
+        std::unique_lock<std::mutex> lock(tov::g_disp_mutex);
+        auto ready = [&]() -> int {
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t obj = Load32(list + 4 * i);
+                if (tov::Signal(obj) > 0) { if (any) { tov::TryAcquire(obj); return int(i); } }
+                else if (!any) return -1;
+            }
+            if (!any) { for (uint32_t i = 0; i < count; ++i) tov::TryAcquire(Load32(list + 4 * i)); return 0; }
+            return -1;
+        };
+        int hit = -1;
+        if (timeout == 0) { tov::g_disp_cv.wait(lock, [&] { return (hit = ready()) >= 0; }); }
+        else {
+            const int64_t t = static_cast<int64_t>(tov::Load64(timeout));
+            const auto dur = std::chrono::nanoseconds(t < 0 ? -t * 100 : 0);
+            if (!tov::g_disp_cv.wait_for(lock, dur, [&] { return (hit = ready()) >= 0; })) return Ret(ctx, tov::kStatusTimeout);
+        }
+        return Ret(ctx, uint32_t(hit));
+    }
 }
