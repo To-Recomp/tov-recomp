@@ -2158,7 +2158,7 @@ bool Recompiler::Recompile(
     case PPC_INST_VCFPUXWS128:
         printSetFlushMode(true);
         for (size_t i = 0; i < 4; i++)
-            println("\t{{ float f = {}.f32[{}] * {}f; {}.u32[{}] = f <= 0.0f ? 0u : (f >= 4294967296.0f ? 0xFFFFFFFFu : (uint32_t)f); }}", v(insn.operands[1]), i, double(1ull << insn.operands[2]), v(insn.operands[0]), i);
+            println("\t{{ float f = {}.f32[{}] * {}.0f; {}.u32[{}] = f <= 0.0f ? 0u : (f >= 4294967296.0f ? 0xFFFFFFFFu : (uint32_t)f); }}", v(insn.operands[1]), i, uint64_t(1ull << insn.operands[2]), v(insn.operands[0]), i);
         break;
 
     case PPC_INST_VSEL:

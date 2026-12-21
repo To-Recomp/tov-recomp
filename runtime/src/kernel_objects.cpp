@@ -1,0 +1,254 @@
+// Handles, events, semaphores, threads and waits of xboxkrnl. GPL v3, see ../../LICENSE.
+#include <chrono>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
+
+#include "guest.h"
+
+namespace tov {
+namespace {
+
+constexpr uint32_t kStatusSuccess = 0, kStatusTimeout = 0x102, kStatusInvalidHandle = 0xC0000008;
+
+struct KObject {
+    enum Kind { Event, Semaphore, Thread } kind;
+    std::mutex m;
+    std::condition_variable cv;
+    bool manual_reset = false, signaled = false;   // events
+    int32_t count = 0, max = 0x7FFFFFFF;           // semaphores
+    bool finished = false;                         // threads
+    uint32_t exit_code = 0;
+    bool suspended = false;
+    std::thread host;
+    // guest address of the object header handed out by ObReferenceObjectByHandle (0 = none)
+    uint32_t guest_object = 0;
+};
+
+std::mutex g_table_mutex;
+std::map<uint32_t, std::shared_ptr<KObject>> g_handles;
+std::map<uint32_t, uint32_t> g_guest_objects;  // guest object header -> handle
+uint32_t g_next_handle = 0x100;
+
+uint32_t NewHandle(std::shared_ptr<KObject> o) {
+    std::lock_guard<std::mutex> lock(g_table_mutex);
+    const uint32_t h = g_next_handle;
+    g_next_handle += 4;
+    g_handles[h] = std::move(o);
+    return h;
+}
+
+std::shared_ptr<KObject> Find(uint32_t handle) {
+    std::lock_guard<std::mutex> lock(g_table_mutex);
+    auto it = g_handles.find(handle);
+    return it == g_handles.end() ? nullptr : it->second;
+}
+
+// Wait on one object. timeout_ptr is a guest LARGE_INTEGER: 0 = infinite, negative = relative, in 100 ns units.
+uint32_t Wait(KObject& o, uint32_t timeout_ptr) {
+    std::unique_lock<std::mutex> lock(o.m);
+    auto ready = [&] {
+        switch (o.kind) {
+            case KObject::Event: return o.signaled;
+            case KObject::Semaphore: return o.count > 0;
+            case KObject::Thread: return o.finished;
+        }
+        return true;
+    };
+    if (timeout_ptr == 0) {
+        o.cv.wait(lock, ready);
+    } else {
+        const int64_t t = static_cast<int64_t>(Load64(timeout_ptr));
+        const auto dur = std::chrono::nanoseconds(t < 0 ? -t * 100 : 0);
+        if (!o.cv.wait_for(lock, dur, ready)) return kStatusTimeout;
+    }
+    if (o.kind == KObject::Event && !o.manual_reset) o.signaled = false;
+    if (o.kind == KObject::Semaphore) --o.count;
+    return kStatusSuccess;
+}
+
+uint32_t GuestObjectFor(uint32_t handle) {
+    std::lock_guard<std::mutex> lock(g_table_mutex);
+    auto it = g_handles.find(handle);
+    if (it == g_handles.end()) return 0;
+    if (!it->second->guest_object) {
+        it->second->guest_object = AllocVirtual(0x1000, 0x1000);  // header page: first dword holds the handle
+        Store32(it->second->guest_object, handle);
+        g_guest_objects[it->second->guest_object] = handle;
+    }
+    return it->second->guest_object;
+}
+
+}  // namespace
+}  // namespace tov
+
+using tov::Find;
+using tov::KObject;
+using tov::Load32;
+using tov::NewHandle;
+using tov::Store32;
+
+static inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
+
+// NtCreateEvent(HANDLE*, attributes, type (0 = manual reset, 1 = auto reset), initial state)
+PPC_FUNC(__imp__NtCreateEvent) {
+    auto o = std::make_shared<KObject>();
+    o->kind = KObject::Event;
+    o->manual_reset = ctx.r5.u32 == 0;
+    o->signaled = ctx.r6.u32 != 0;
+    Store32(ctx.r3.u32, NewHandle(o));
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+PPC_FUNC(__imp__NtSetEvent) {
+    auto o = Find(ctx.r3.u32);
+    if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
+    {
+        std::lock_guard<std::mutex> lock(o->m);
+        if (ctx.r4.u32) Store32(ctx.r4.u32, o->signaled);
+        o->signaled = true;
+    }
+    o->cv.notify_all();
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+// KeSetEvent / KeResetEvent take the object header returned by ObReferenceObjectByHandle.
+static std::shared_ptr<KObject> FromGuestObject(uint32_t addr) {
+    return addr ? Find(Load32(addr)) : nullptr;
+}
+PPC_FUNC(__imp__KeSetEvent) {
+    auto o = FromGuestObject(ctx.r3.u32);
+    if (o) {
+        { std::lock_guard<std::mutex> lock(o->m); o->signaled = true; }
+        o->cv.notify_all();
+    }
+    Ret(ctx, 0);
+}
+PPC_FUNC(__imp__KeResetEvent) {
+    auto o = FromGuestObject(ctx.r3.u32);
+    if (o) { std::lock_guard<std::mutex> lock(o->m); o->signaled = false; }
+    Ret(ctx, 0);
+}
+
+// NtCreateSemaphore(HANDLE*, attributes, initial, maximum)
+PPC_FUNC(__imp__NtCreateSemaphore) {
+    auto o = std::make_shared<KObject>();
+    o->kind = KObject::Semaphore;
+    o->count = static_cast<int32_t>(ctx.r5.u32);
+    o->max = static_cast<int32_t>(ctx.r6.u32);
+    Store32(ctx.r3.u32, NewHandle(o));
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+// NtReleaseSemaphore(handle, count, previous count*)
+PPC_FUNC(__imp__NtReleaseSemaphore) {
+    auto o = Find(ctx.r3.u32);
+    if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
+    {
+        std::lock_guard<std::mutex> lock(o->m);
+        if (ctx.r5.u32) Store32(ctx.r5.u32, o->count);
+        o->count += static_cast<int32_t>(ctx.r4.u32);
+    }
+    o->cv.notify_all();
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+bool CloseFileHandle(uint32_t handle);
+PPC_FUNC(__imp__NtClose) {
+    if (CloseFileHandle(ctx.r3.u32)) return Ret(ctx, tov::kStatusSuccess);
+    std::lock_guard<std::mutex> lock(tov::g_table_mutex);
+    auto it = tov::g_handles.find(ctx.r3.u32);
+    if (it != tov::g_handles.end()) {
+        if (it->second->kind == KObject::Thread && it->second->host.joinable()) it->second->host.detach();
+        tov::g_handles.erase(it);
+    }
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+// NtWaitForSingleObjectEx(handle, wait mode, alertable, timeout*)
+PPC_FUNC(__imp__NtWaitForSingleObjectEx) {
+    auto o = Find(ctx.r3.u32);
+    if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
+    Ret(ctx, tov::Wait(*o, ctx.r6.u32));
+}
+
+// KeWaitForSingleObject(object*, reason, mode, alertable, timeout*)
+PPC_FUNC(__imp__KeWaitForSingleObject) {
+    auto o = FromGuestObject(ctx.r3.u32);
+    if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
+    Ret(ctx, tov::Wait(*o, ctx.r7.u32));
+}
+
+// ObReferenceObjectByHandle(handle, object type, void** object)
+PPC_FUNC(__imp__ObReferenceObjectByHandle) {
+    const uint32_t obj = tov::GuestObjectFor(ctx.r3.u32);
+    if (!obj) return Ret(ctx, tov::kStatusInvalidHandle);
+    if (ctx.r5.u32) Store32(ctx.r5.u32, obj);
+    Ret(ctx, tov::kStatusSuccess);
+}
+PPC_FUNC(__imp__ObDereferenceObject) { Ret(ctx, 0); }
+PPC_FUNC(__imp__ObReferenceObject) { Ret(ctx, 0); }
+
+// ExCreateThread(HANDLE*, stack size, thread id*, xapi startup, start routine, context, flags)
+// The guest runs `xapi startup(start routine, context)` on the new thread (CREATE_SUSPENDED = flag 1).
+PPC_FUNC(__imp__ExCreateThread) {
+    auto o = std::make_shared<KObject>();
+    o->kind = KObject::Thread;
+    const uint32_t startup = ctx.r6.u32, routine = ctx.r7.u32, context = ctx.r8.u32, flags = ctx.r9.u32;
+    o->suspended = flags & 1;
+    static uint32_t next_id = 2;
+    if (ctx.r5.u32) Store32(ctx.r5.u32, next_id++);
+    KObject* raw = o.get();
+    o->host = std::thread([raw, startup, routine, context] {
+        {
+            std::unique_lock<std::mutex> lock(raw->m);
+            raw->cv.wait(lock, [&] { return !raw->suspended; });
+        }
+        tov::Log("guest thread starts at 0x%08x\n", startup);
+        PPCFunc* fn = tov::FunctionAt(startup);
+        if (!fn) {
+            fprintf(stderr, "[tov] thread start 0x%08x has no recompiled function\n", startup);
+            _exit(4);
+        }
+        const uint32_t r = tov::CallGuest(fn, routine, context);
+        { std::lock_guard<std::mutex> lock(raw->m); raw->exit_code = r; raw->finished = true; }
+        raw->cv.notify_all();
+    });
+    Store32(ctx.r3.u32, NewHandle(o));
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+static void Resume(uint32_t handle) {
+    auto o = Find(handle);
+    if (!o) return;
+    { std::lock_guard<std::mutex> lock(o->m); o->suspended = false; }
+    o->cv.notify_all();
+}
+PPC_FUNC(__imp__NtResumeThread) { Resume(ctx.r3.u32); Ret(ctx, tov::kStatusSuccess); }
+PPC_FUNC(__imp__KeResumeThread) { Resume(Load32(ctx.r3.u32)); Ret(ctx, 1); }
+PPC_FUNC(__imp__NtSuspendThread) { Ret(ctx, tov::kStatusSuccess); }
+PPC_FUNC(__imp__KeSetBasePriorityThread) { Ret(ctx, 0); }
+PPC_FUNC(__imp__KeQueryBasePriorityThread) { Ret(ctx, 0); }
+PPC_FUNC(__imp__KeSetAffinityThread) { Ret(ctx, 0); }
+PPC_FUNC(__imp__ExTerminateThread) { pthread_exit(nullptr); }
+
+// KeDelayExecutionThread(mode, alertable, interval*)
+PPC_FUNC(__imp__KeDelayExecutionThread) {
+    const int64_t t = ctx.r5.u32 ? static_cast<int64_t>(tov::Load64(ctx.r5.u32)) : 0;
+    std::this_thread::sleep_for(std::chrono::nanoseconds(t < 0 ? -t * 100 : 0));
+    Ret(ctx, tov::kStatusSuccess);
+}
+
+// KeQueryPerformanceFrequency(LARGE_INTEGER*): the 360 time base runs at 50 MHz.
+PPC_FUNC(__imp__KeQueryPerformanceFrequency) { tov::Store64(ctx.r3.u32, 50000000); Ret(ctx, 0); }
+
+PPC_FUNC(__imp__KeQuerySystemTime) {
+    using namespace std::chrono;
+    // FILETIME: 100 ns units since 1601-01-01
+    const int64_t unix_ns = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+    tov::Store64(ctx.r3.u32, uint64_t(unix_ns / 100) + 116444736000000000ull);
+    Ret(ctx, 0);
+}

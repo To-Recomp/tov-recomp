@@ -1,0 +1,73 @@
+// Video (Vd*) imports: report a 1280x720 display and a trained GPU, and deliver the vertical-blank interrupt to the guest.
+// No command processing or rendering yet (see docs/runtime.md). GPL v3, see ../../LICENSE.
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+#include "guest.h"
+
+using namespace tov;
+
+static inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
+static void StoreF32(uint32_t g, float f) { uint32_t b; memcpy(&b, &f, 4); Store32(g, b); }
+
+static uint32_t g_interrupt_callback = 0, g_interrupt_user = 0;
+static std::atomic<bool> g_vblank_running{false};
+
+// X_VIDEO_MODE: width, height, interlaced, widescreen, hi-def, refresh rate (float), standard, unknown...
+PPC_FUNC(__imp__VdQueryVideoMode) {
+    const uint32_t p = ctx.r3.u32;
+    Store32(p + 0x00, 1280);
+    Store32(p + 0x04, 720);
+    Store32(p + 0x08, 0);  // not interlaced
+    Store32(p + 0x0C, 1);  // widescreen
+    Store32(p + 0x10, 1);  // hi-def
+    StoreF32(p + 0x14, 60.0f);
+    Store32(p + 0x18, 1);
+    Store32(p + 0x1C, 0);
+    Store32(p + 0x20, 0);
+}
+PPC_FUNC(__imp__VdQueryVideoFlags) { Ret(ctx, 0x7); }
+PPC_FUNC(__imp__XGetVideoMode) {
+    PPCContext c = ctx;
+    __imp__VdQueryVideoMode(c, base);
+}
+PPC_FUNC(__imp__VdGetCurrentDisplayInformation) {
+    const uint32_t p = ctx.r3.u32;
+    Store32(p + 0x00, 0);
+    Store32(p + 0x10, 1280);
+    Store32(p + 0x14, 720);
+}
+PPC_FUNC(__imp__VdGetCurrentDisplayGamma) {
+    if (ctx.r3.u32) Store32(ctx.r3.u32, 2);
+    if (ctx.r4.u32) StoreF32(ctx.r4.u32, 2.2222f);
+}
+PPC_FUNC(__imp__VdIsHSIOTrainingSucceeded) { Ret(ctx, 1); }
+PPC_FUNC(__imp__VdInitializeEngines) { Ret(ctx, 1); }
+PPC_FUNC(__imp__VdShutdownEngines) {}
+PPC_FUNC(__imp__VdRetrainEDRAM) { Ret(ctx, 0); }
+PPC_FUNC(__imp__VdRetrainEDRAMWorker) { Ret(ctx, 0); }
+PPC_FUNC(__imp__VdEnableDisableClockGating) {}
+PPC_FUNC(__imp__VdSetDisplayMode) { Ret(ctx, 0); }
+PPC_FUNC(__imp__VdPersistDisplay) { Ret(ctx, 0); }
+PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { Ret(ctx, 0); }
+PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) {}
+PPC_FUNC(__imp__VdInitializeRingBuffer) { Log("VdInitializeRingBuffer base 0x%08x log2size %u\n", ctx.r3.u32, ctx.r4.u32); }
+PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack) { Log("VdEnableRingBufferRPtrWriteBack 0x%08x\n", ctx.r3.u32); }
+PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) {}
+PPC_FUNC(__imp__VdSwap) { Log("VdSwap\n"); }
+
+// VdSetGraphicsInterruptCallback(callback, user data): starts a 60 Hz vertical-blank source.
+PPC_FUNC(__imp__VdSetGraphicsInterruptCallback) {
+    g_interrupt_callback = ctx.r3.u32;
+    g_interrupt_user = ctx.r4.u32;
+    if (g_vblank_running.exchange(true)) return;
+    std::thread([] {
+        PPCFunc* fn = FunctionAt(g_interrupt_callback);
+        if (!fn) return;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::microseconds(16667));
+            CallGuest(fn, 0, g_interrupt_user);  // source 0 = vertical blank
+        }
+    }).detach();
+}
