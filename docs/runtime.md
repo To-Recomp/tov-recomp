@@ -35,3 +35,21 @@ The recompiled game runs on the host: CRT start, thread creation, the D3D initia
 - Audio (XMA decoding, the XAudio render driver) and input (XInput state is reported as not connected).
 - About 120 of the 189 imports are still weak stubs that return 0; the user, content (save) and network functions among them.
 - Only x360-jp has been run. Europe and the undub use the same pipeline and have not been built.
+
+## GPU path (Vulkan)
+
+The command processor (`runtime/src/gpu.cpp`) executes the PM4 stream the title writes: register writes, constants, shader
+loads, fences, CP interrupts (delivered on the CPU number the packet names), resolves and swaps. Shaders are parsed by
+Xenia's microcode layer (`runtime/third_party/xenia`, BSD 3-clause) and translated to GLSL by `gpu_shader.cpp`;
+`renderer.cpp` compiles them with `glslangValidator` (cached under `$XDG_CACHE_HOME/tov-recomp/shaders`), renders into
+host images keyed by their EDRAM base (no EDRAM emulation) and presents the resolved front buffer through SDL3 + Vulkan.
+
+Build needs the Vulkan headers and loader, SDL3 and `glslangValidator` on the build and run machine.
+
+Debug switches (environment): `TOV_LOG=1` (log), `TOV_GPU_DUMP=<dir>` (translated shaders), `TOV_GPU_TRACE=1` (draws,
+resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
+`TOV_SCREENSHOT=<file.ppm> TOV_SCREENSHOT_FRAME=<n>` (front buffer of frame n as PPM), `-DTOV_TRACE_FILE=<list>` at build
+time for guest function tracing (`src/trace.cpp`).
+
+Known gaps: no mip levels, no MSAA/EDRAM aliasing, no depth resolves, no memexport, vertex textures, gamma, cube-map
+face conversion approximated, glslang is run as a subprocess.

@@ -112,12 +112,13 @@ bool LoadImage(const uint8_t* pe, size_t size) {
     return true;
 }
 
-uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4) {
+uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
     constexpr uint32_t kStackSize = 0x100000;
     thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
     if (!t_stack) t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
     const uint32_t stack = t_stack;
     const uint32_t pcr = stack + kStackSize;  // thread block above the stack: r13 points here
+    Ptr<uint8_t>(pcr)[268] = uint8_t(cpu);   // processor number the thread runs on (PCR+0x10C)
     Store32(pcr + 0x100, stack);              // convention used by the CRT startup: stack base at PCR+0x100 (to be verified)
     PPCContext ctx{};
     ctx.r1.u64 = stack + kStackSize - 0x100;

@@ -15,8 +15,10 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/gpu.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
-target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR})
+add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
+target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
+target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
 target_compile_options(tov PRIVATE -march=x86-64-v3 -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).
 target_compile_definitions(tov PRIVATE "PPC_CALL_INDIRECT_FUNC(x)=tov::CallIndirect(ctx,base,x)")
@@ -26,4 +28,7 @@ set(TOV_TRACE_FILE "" CACHE FILEPATH "list of TOV_TRACE(<hex address>); lines fo
 if(TOV_TRACE_FILE)
     target_compile_definitions(tov PRIVATE "TOV_TRACE_FILE=\"${TOV_TRACE_FILE}\"")
 endif()
-target_link_libraries(tov PRIVATE pthread)
+find_package(PkgConfig REQUIRED)
+find_package(Vulkan REQUIRED)
+pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)

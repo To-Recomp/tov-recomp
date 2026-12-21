@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "gpu.h"
+#include "gpu_state.h"
 #include "guest.h"
 
 using namespace tov;
@@ -71,26 +72,37 @@ PPC_FUNC(__imp__VdGetSystemCommandBuffer) {
     Store32(ctx.r4.u32, 0xBEEF0001u);
 }
 PPC_FUNC(__imp__VdSwap) {
-    const uint32_t buf = ctx.r3.u32;
-    Store32(buf + 0, 0xC0030000u | (0x64u << 8));  // type 3, 4 body dwords, XE_SWAP
-    Store32(buf + 4, 0x4C4F5753u);                  // 'SWAP'
-    Store32(buf + 8, Load32(ctx.r6.u32));           // front buffer
-    Store32(buf + 12, Load32(ctx.r9.u32));          // width
-    Store32(buf + 16, Load32(ctx.r10.u32));         // height
-    for (uint32_t i = 5; i < 64; ++i) Store32(buf + 4 * i, 0x80000000u);  // type-2 NOPs
+    // r3 buffer in the ring, r4 front buffer texture fetch constant (6 dwords), r8 pointer to its address, r9 format,
+    // r10 color space, then width and height pointers on the stack.
+    const uint32_t buf = ctx.r3.u32, fetch = ctx.r4.u32;
+    uint32_t dw[6];
+    for (int i = 0; i < 6; ++i) dw[i] = Load32(fetch + 4 * i);
+    const uint32_t width = (dw[2] & 0x1FFF) + 1, height = ((dw[2] >> 13) & 0x1FFF) + 1;  // texture fetch size_2d
+    const uint32_t front_phys = (dw[1] & 0xFFFFF000u) & 0x1FFFFFFFu;
+    dw[1] = (dw[1] & 0xFFFu) | front_phys;
+    uint32_t n = 0;
+    Store32(buf + 4 * n++, (5u << 16) | xe::gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0);  // type 0, 6 registers
+    for (int i = 0; i < 6; ++i) Store32(buf + 4 * n++, dw[i]);
+    Store32(buf + 4 * n++, 0xC0000000u | (3u << 16) | (0x64u << 8));  // type 3, 4 body dwords, XE_SWAP
+    Store32(buf + 4 * n++, 0x53574150u);                               // 'SWAP'
+    Store32(buf + 4 * n++, front_phys);
+    Store32(buf + 4 * n++, width);
+    Store32(buf + 4 * n++, height);
+    for (; n < 64; ++n) Store32(buf + 4 * n, 0x80000000u);  // type-2 NOPs
 }
 
 // VdSetGraphicsInterruptCallback(callback, user data): starts a 60 Hz vertical-blank source.
 PPC_FUNC(__imp__VdSetGraphicsInterruptCallback) {
     g_interrupt_callback = ctx.r3.u32;
     g_interrupt_user = ctx.r4.u32;
+    gpu::SetInterruptCallback(g_interrupt_callback, g_interrupt_user);
     if (g_vblank_running.exchange(true)) return;
     std::thread([] {
         PPCFunc* fn = FunctionAt(g_interrupt_callback);
         if (!fn) return;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::microseconds(16667));
-            CallGuest(fn, 0, g_interrupt_user);  // source 0 = vertical blank
+            CallGuest(fn, 0, g_interrupt_user, 2);  // source 0 = vertical blank, delivered on CPU 2 like the console does
         }
     }).detach();
 }

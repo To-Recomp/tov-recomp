@@ -7,6 +7,8 @@ namespace tov::gpu {
 // Called by the Vd* imports.
 void InitializeRingBuffer(uint32_t guest_base, uint32_t size_log2);
 void EnableWriteBack(uint32_t guest_ptr);
+// Guest function called with (source, user data) for CP interrupts (source 1); vblank uses source 0.
+void SetInterruptCallback(uint32_t function, uint32_t user_data);
 // Starts the command-processor thread once the ring buffer is known (idempotent).
 void Start();
 
