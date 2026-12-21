@@ -14,6 +14,7 @@ the work-dir config; copy them back to config/<release>.toml to keep them.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,21 @@ def run(cmd: list, log: Path | None = None) -> int:
     finally:
         if out:
             out.close()
+
+
+DIVISION = re.compile(r"(ctx\.r\d+\.([su](?:32|64))) = (ctx\.r\d+\.\2) / (ctx\.r\d+\.\2);")
+
+
+def guard_divisions(ppc: Path) -> int:
+    """Route every generated integer division through tov::Div (runtime/src/indirect.h): PowerPC never traps on x/0."""
+    total = 0
+    for src in ppc.glob("ppc_recomp.*.cpp"):
+        text = src.read_text()
+        text, n = DIVISION.subn(r"\1 = tov::Div(\3, \4);", text)
+        if n:
+            src.write_text(text)
+            total += n
+    return total
 
 
 def summarise(log: str) -> dict[str, int]:
@@ -86,6 +102,7 @@ def main(argv: list[str]) -> int:
         (work / config.name).write_text(xenon_bounds.merge((work / config.name).read_text(), bounds))
     else:
         return 1
+    print(f"guarded {guard_divisions(work / 'ppc')} integer division(s)")
     unrec = summarise(text)
     print(f"generated {len(list((work / 'ppc').glob('ppc_recomp.*.cpp')))} source files in {work / 'ppc'}")
     print("unrecognised instructions:", unrec or "none")

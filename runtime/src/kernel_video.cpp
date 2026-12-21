@@ -65,6 +65,11 @@ PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack) {
 PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) {}
 // VdSwap(cmd_buffer, fetch_ptr, unk, frontbuffer_ptr, format_ptr, colorspace_ptr, width_ptr, height_ptr):
 // the kernel fills the 64 reserved dwords at cmd_buffer with a XE_SWAP packet that the command processor executes.
+// VdGetSystemCommandBuffer(out pointer, out cookie): the title only stores the two values; nothing reads the buffer.
+PPC_FUNC(__imp__VdGetSystemCommandBuffer) {
+    Store32(ctx.r3.u32, 0xBEEF0000u);
+    Store32(ctx.r4.u32, 0xBEEF0001u);
+}
 PPC_FUNC(__imp__VdSwap) {
     const uint32_t buf = ctx.r3.u32;
     Store32(buf + 0, 0xC0030000u | (0x64u << 8));  // type 3, 4 body dwords, XE_SWAP

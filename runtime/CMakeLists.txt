@@ -15,10 +15,15 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/gpu.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/gpu.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR})
 target_compile_options(tov PRIVATE -march=x86-64-v3 -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).
 target_compile_definitions(tov PRIVATE "PPC_CALL_INDIRECT_FUNC(x)=tov::CallIndirect(ctx,base,x)")
 target_compile_options(tov PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/indirect.h)
+# Optional guest function tracing, see src/trace.cpp: -DTOV_TRACE_FILE=/path/to/list.inc
+set(TOV_TRACE_FILE "" CACHE FILEPATH "list of TOV_TRACE(<hex address>); lines for function tracing")
+if(TOV_TRACE_FILE)
+    target_compile_definitions(tov PRIVATE "TOV_TRACE_FILE=\"${TOV_TRACE_FILE}\"")
+endif()
 target_link_libraries(tov PRIVATE pthread)

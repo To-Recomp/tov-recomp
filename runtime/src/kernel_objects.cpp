@@ -165,6 +165,7 @@ static std::shared_ptr<KObject> FromGuestObject(uint32_t addr) {
     return addr ? Find(Load32(addr)) : nullptr;
 }
 PPC_FUNC(__imp__KeSetEvent) {
+    tov::Log("KeSetEvent 0x%x lr 0x%llx\n", ctx.r3.u32, (unsigned long long)ctx.lr);
     if (!tov::IsHandleObject(ctx.r3.u32)) {
         std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
         const int32_t previous = tov::Signal(ctx.r3.u32);
@@ -219,6 +220,7 @@ PPC_FUNC(__imp__NtReleaseSemaphore) {
 
 bool CloseFileHandle(uint32_t handle);
 PPC_FUNC(__imp__NtClose) {
+    tov::Log("NtClose 0x%x\n", ctx.r3.u32);
     if (CloseFileHandle(ctx.r3.u32)) return Ret(ctx, tov::kStatusSuccess);
     std::lock_guard<std::mutex> lock(tov::g_table_mutex);
     auto it = tov::g_handles.find(ctx.r3.u32);

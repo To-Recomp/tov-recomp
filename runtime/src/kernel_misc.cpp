@@ -89,12 +89,15 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx) {
 PPC_FUNC(__imp__MmFreePhysicalMemory) {}
 PPC_FUNC(__imp__MmGetPhysicalAddress) { Ret(ctx, ctx.r3.u32 & 0x1FFFFFFF); }
 PPC_FUNC(__imp__MmQueryAddressProtect) { Ret(ctx, 4); }  // PAGE_READWRITE
-// MmQueryStatistics(MM_STATISTICS*): length, then page counts; a console with 512 MiB.
+// MmQueryStatistics(MM_STATISTICS*): length, then page counts of a 512 MiB console (4 KiB pages). The title sees 256 MiB
+// available; the game compares that figure with the size of whole-file reads before allocating their buffer.
 PPC_FUNC(__imp__MmQueryStatistics) {
     const uint32_t p = ctx.r3.u32;
-    constexpr uint32_t total = 0x20000;  // 512 MiB in 4 KiB pages
-    Store32(p + 4, total);        // total physical pages
-    Store32(p + 8, total - 0x4000);  // available pages
+    Store32(p + 4, 0x20000);   // total physical pages
+    Store32(p + 8, 0x2000);    // kernel pages
+    Store32(p + 12, 0x10000);  // title available pages
+    Store32(p + 16, 0x1E000);  // title total pages
+    Store32(p + 20, 0xE000);   // title pages in use
     Ret(ctx, 0);
 }
 

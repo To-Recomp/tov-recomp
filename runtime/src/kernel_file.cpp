@@ -195,6 +195,7 @@ PPC_FUNC(__imp__NtReadFile) {
 
 // NtQueryInformationFile(handle, IO_STATUS_BLOCK*, info*, length, class)
 PPC_FUNC(__imp__NtQueryInformationFile) {
+    Log("NtQueryInformationFile 0x%x class %u\n", ctx.r3.u32, ctx.r7.u32);
     OpenFile f;
     {
         std::lock_guard<std::mutex> lock(g_files_mutex);
@@ -234,6 +235,7 @@ PPC_FUNC(__imp__NtQueryInformationFile) {
 
 // NtSetInformationFile(handle, IO_STATUS_BLOCK*, info*, length, class): only the file position
 PPC_FUNC(__imp__NtSetInformationFile) {
+    Log("NtSetInformationFile 0x%x class %u\n", ctx.r3.u32, ctx.r7.u32);
     if (ctx.r7.u32 == 14) {
         std::lock_guard<std::mutex> lock(g_files_mutex);
         auto it = g_files.find(ctx.r3.u32);
@@ -249,6 +251,7 @@ PPC_FUNC(__imp__NtSetInformationFile) {
 
 // NtQueryFullAttributesFile(OBJECT_ATTRIBUTES*, FILE_NETWORK_OPEN_INFORMATION*)
 PPC_FUNC(__imp__NtQueryFullAttributesFile) {
+    Log("NtQueryFullAttributesFile\n");
     const Resolved r = Resolve(ObjectName(ctx.r3.u32));
     struct stat st;
     if (!r.exists || stat(r.host.c_str(), &st) != 0) return Ret(ctx, kStatusObjectNameNotFound);
