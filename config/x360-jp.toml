@@ -1,0 +1,64 @@
+# Recompiler facts for x360-jp (Tales of Vesperia, Xbox 360, Japan/Korea; title 4E4D07E9, media 16198D2F).
+# Measured on the owner's plain PE with byte patterns of the compiler's register save/restore helpers; nothing is copied from game data.
+# Paths are relative to the work directory, where `tools/xenon_prepare.py` places this file next to `default.pe`,
+# `default.xex` (header only is read), `switch_tables.toml` (output of XenonAnalyse) and the `ppc/` output.
+[main]
+pe_path = "default.pe"
+xex_header_path = "default.xex"
+out_directory_path = "ppc"
+switch_table_file_path = "switch_tables.toml"
+
+restgprlr_14_address = 0x823AAF80
+savegprlr_14_address = 0x823AAF30
+restfpr_14_address = 0x823AB0CC
+savefpr_14_address = 0x823AB080
+restvmx_14_address = 0x824C3BE8
+savevmx_14_address = 0x824C3950
+restvmx_64_address = 0x824C3C7C
+savevmx_64_address = 0x824C39E4
+
+functions = [
+    { address = 0x820CC618, size = 0xF8 },
+    { address = 0x820CC710, size = 0x16C },
+    { address = 0x820CD280, size = 0x7C },
+    { address = 0x820CD300, size = 0x68 },
+    { address = 0x820CD368, size = 0x140 },
+    { address = 0x820E83D0, size = 0x194 },
+    { address = 0x820F5008, size = 0x12C },
+    { address = 0x820F5088, size = 0xAC },
+    { address = 0x820FA598, size = 0x294 },
+    { address = 0x82151FB8, size = 0x1C4 },
+    { address = 0x822079A0, size = 0xA4 },
+    { address = 0x8224F4F8, size = 0x1CC },
+    { address = 0x82289AC8, size = 0x1C4 },
+    { address = 0x822C8340, size = 0xA8 },
+    { address = 0x8230DBA8, size = 0x9C },
+    { address = 0x8230DC48, size = 0x168 },
+    { address = 0x823119F0, size = 0x58 },
+    { address = 0x8231B460, size = 0x54 },
+    { address = 0x8231EA38, size = 0xB8 },
+    { address = 0x82322BE8, size = 0x3C8 },
+    { address = 0x82322FB8, size = 0x50 },
+    { address = 0x82323108, size = 0x180 },
+    { address = 0x823231A4, size = 0xE4 },
+    { address = 0x8232AC58, size = 0x8C },
+    { address = 0x823494E0, size = 0xF0 },
+    { address = 0x8234E800, size = 0xE4 },
+    { address = 0x823511B0, size = 0x254 },
+    { address = 0x823543C0, size = 0x148 },
+    { address = 0x82362700, size = 0x74 },
+    { address = 0x82366128, size = 0x80 },
+    { address = 0x82367858, size = 0xC4 },
+    { address = 0x82367928, size = 0xF4 },
+    { address = 0x82369788, size = 0x434 },
+    { address = 0x82369BC8, size = 0x4BC },
+    { address = 0x8236A090, size = 0x5B4 },
+    { address = 0x8236A648, size = 0x3A8 },
+    { address = 0x823EAD38, size = 0x124 },
+    { address = 0x823EAF98, size = 0xC8 },
+    { address = 0x823EB068, size = 0x49C },
+    { address = 0x823EB424, size = 0xE0 },
+    { address = 0x823EB5E8, size = 0x364 },
+    { address = 0x824129B8, size = 0x228 },
+    { address = 0x82423AC0, size = 0xC8 },
+]

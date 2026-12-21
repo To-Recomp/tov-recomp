@@ -13,6 +13,7 @@ Status: M0, analysis. Every release in the owner's library is identified and its
 - `tools/ps3iso.py ls|extract|diff`: the same for decrypted PS3 images; joins files stored as several extents.
 - `tools/svo.py file.svo...`: lists the entries of a `.svo` (FPS4) archive; format notes in `docs/svo.md`.
 - `tools/scel.py file.dat...`: lists the entry table of a `SCENARIO.DAT` (TO8SCEL); format notes in `docs/data.md`.
+- `xenon/` and `tools/xenon_prepare.py`: the PowerPC front end (fork of XenonRecomp, no decryption code) and the driver that turns a plain PE into C++ outside the repository (`docs/xenon.md`).
 - `tools/input_check.py <path>...`: says whether a file or folder is the plain input `prepare` accepts (`docs/input.md`), or what to supply instead.
 
 Not affiliated with or endorsed by Bandai Namco Entertainment, Microsoft, Sony Interactive Entertainment, Nintendo or any game publisher or developer. This project contains no game files; you bring your own copy of the game.
