@@ -3,7 +3,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dump_identify as di  # noqa: E402
+from xiso_image import build_xiso  # noqa: E402
 
 
 def make_xex(enc=1, comp=1) -> bytes:
@@ -18,28 +20,6 @@ def make_xex(enc=1, comp=1) -> bytes:
     struct.pack_into(">IIII", h, 0x100, 0x45A9E23A, 1, 1, 0x4E4D07E9)
     struct.pack_into(">IHH", h, 0x120, 24, enc, comp)
     return bytes(h)
-
-
-def build_xiso(path: Path, files: dict[str, bytes], base: int):
-    """One-directory XDVDFS: volume descriptor at base+0x10000, root table, then file data."""
-    entries, sector, blobs = [], 34, {}
-    for name, data in files.items():
-        entries.append((name, sector, len(data)))
-        blobs[sector] = data
-        sector += (len(data) + 2047) // 2048
-    # chain the entries as a degenerate tree: each node's right child is the next one
-    table = bytearray()
-    for i, (name, sec, size) in enumerate(entries):
-        nlen = len(name)
-        node = struct.pack("<HHIIBB", 0, (len(table) + (14 + nlen + 3) // 4 * 4) // 4 if i + 1 < len(entries) else 0, sec, size, 0, nlen) + name.encode()
-        table += node.ljust((14 + nlen + 3) // 4 * 4, b"\xff")
-    img = bytearray(base + sector * 2048 + 2048)
-    img[base + 0x10000 : base + 0x10000 + 20] = di.XGD_MAGIC
-    struct.pack_into("<II", img, base + 0x10000 + 20, 33, len(table))
-    img[base + 33 * 2048 : base + 33 * 2048 + len(table)] = table
-    for sec, data in blobs.items():
-        img[base + sec * 2048 : base + sec * 2048 + len(data)] = data
-    path.write_bytes(bytes(img))
 
 
 def test_xex_header_reports_title_and_encryption():

@@ -22,10 +22,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+from xiso import XGD_MAGIC, Xdvdfs  # noqa: F401  (XGD_MAGIC re-exported for tests)
+
 DISC_EXT, NSP_EXT, PKG_EXT, XEX_EXT = {".iso"}, {".nsp"}, {".pkg"}, {".xex"}
 SECTOR = 2048
-XGD_BASES = (0, 0x2080000, 0xFD90000, 0x1FB20000, 0x4100000)  # XGD1, XGD2 (older/newer), XGD3 partition starts
-XGD_MAGIC = b"MICROSOFT*XBOX*MEDIA"
 
 
 def sha1_of(path: Path) -> str:
@@ -56,58 +56,6 @@ def pfs0_header(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- Xbox 360
-
-
-class Xdvdfs:
-    """Read-only XDVDFS (Xbox 360 game partition). Finds the partition among the known XGD offsets."""
-
-    def __init__(self, path: Path):
-        self.f = path.open("rb")
-        for base in XGD_BASES:
-            self.f.seek(base + 0x10000)
-            vd = self.f.read(SECTOR)
-            if vd[:20] == XGD_MAGIC:
-                self.base = base
-                self.root_sector, self.root_size = struct.unpack_from("<II", vd, 20)
-                return
-        raise ValueError("no XDVDFS volume")
-
-    def read_at(self, sector: int, size: int) -> bytes:
-        self.f.seek(self.base + sector * SECTOR)
-        return self.f.read(size)
-
-    def entries(self, sector: int, size: int):
-        """Walk a directory's binary tree; yields (name, sector, size, is_dir)."""
-        data = self.read_at(sector, size)
-        todo, seen = [0], set()
-        while todo:
-            off = todo.pop()
-            if off in seen or off * 4 + 14 > len(data):
-                continue
-            seen.add(off)
-            left, right, sec, sz, attr, nlen = struct.unpack_from("<HHIIBB", data, off * 4)
-            if sec == 0xFFFFFFFF:
-                continue
-            yield data[off * 4 + 14 : off * 4 + 14 + nlen].decode("latin1"), sec, sz, bool(attr & 0x10)
-            todo += [x for x in (left, right) if x not in (0, 0xFFFF)]
-
-    def find(self, path: str):
-        sector, size = self.root_sector, self.root_size
-        for part in (p for p in path.split("/") if p):
-            for name, sec, sz, _ in self.entries(sector, size):
-                if name.lower() == part.lower():
-                    sector, size = sec, sz
-                    break
-            else:
-                return None
-        return sector, size
-
-    def read_file(self, path: str, limit: int | None = None) -> bytes | None:
-        loc = self.find(path)
-        if loc is None:
-            return None
-        sector, size = loc
-        return self.read_at(sector, min(size, limit) if limit else size)
 
 
 def xex_header(d: bytes) -> dict:
