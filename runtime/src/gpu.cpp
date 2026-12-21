@@ -82,8 +82,21 @@ void ExecuteType3(uint32_t opcode, const uint32_t* body, uint32_t count) {
             }
             break;
         }
+        case kImLoad: {  // type|start, address|size: shader microcode upload (type 0 pixel, 1 vertex)
+            if (g_swaps.load() == 0) Log("IM_LOAD word0 0x%08x word1 0x%08x\n", w(0), w(1));
+            break;
+        }
+        case kDrawIndx:
+        case kDrawIndx2: {
+            if (g_swaps.load() == 0) {
+                const uint32_t info = opcode == kDrawIndx ? w(2) : w(1);
+                Log("draw op 0x%02x prim %u count %u regs: VGT_DRAW_INITIATOR 0x%08x PA_SC_WINDOW 0x%08x\n", opcode,
+                    info & 0x3F, info >> 16, info, g_regs[0x2081]);
+            }
+            break;
+        }
         default:
-            break;  // state and draw packets are parsed but not executed yet
+            break;  // other state packets are parsed but not executed yet
     }
 }
 
