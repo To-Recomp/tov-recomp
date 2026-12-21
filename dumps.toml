@@ -1,0 +1,243 @@
+# Known dumps for Tales of Vesperia. Format 1, same shape as toe-recomp/dumps.toml, read by tools/dump_identify.py.
+#
+# kind = "retail"      Original image. source = "Redump" only where a verification report exists; "unverified" otherwise.
+# kind = "translation" Fan modification of a retail release (the USA undub). Listed so the prepare step can recognise it;
+#                      the patch and the base image are never distributed here.
+# kind = "demo" | "dlc" Promotional or downloadable content. DLC licences (.rap) are never read or listed.
+#
+# Xbox 360 images hash the whole .iso. The USA undub is a folder of loose files: only its `default.xex` is listed.
+# A release is the unit the launcher installs: one platform and one region/edition.
+# status: "planned" (nothing done), "analysis" (header and executable inspected), "alpha" (boots).
+
+format = 1
+
+[[release]]
+id = "x360-jp"
+platform = "xbox360"
+region = "Japan, Korea"
+title = "Tales of Vesperia"
+status = "analysis"
+cpu = "Xenon"
+title_id = "4E4D07E9"
+
+[[release.dump]]
+name = "Tales of Vesperia (Japan, Korea)"
+kind = "retail"
+source = "unverified"
+media_id = "16198D2F"
+size = 7835492352
+sha1 = "035d9d12af5dafb59ff1335aa096b162986ff385"
+default_xex_sha1 = "29a12d35aac7b7f45d7f04399cad6534864d536c"
+
+[[release]]
+id = "x360-eu"
+platform = "xbox360"
+region = "Europe"
+title = "Tales of Vesperia (En,Fr,De)"
+status = "analysis"
+cpu = "Xenon"
+title_id = "4E4D0805"
+
+[[release.dump]]
+name = "Tales of Vesperia (Europe) (En,Fr,De)"
+kind = "retail"
+source = "Redump"      # per the download page; no report kept
+media_id = "624415D4"
+size = 7838695424
+sha1 = "861b588e344ed0077e44277b2b9aedc77f683851"
+default_xex_sha1 = "1ddb7b20a757eb9807cd5703be9181674571c0da"
+
+# Scene release of the same disc: same size and same default.xex, different image bytes (different mastering/padding of the unused areas).
+[[release.dump]]
+name = "Tales.of.Vesperia.PAL.XBOX360-STRANGE (s-tov.iso)"
+kind = "retail"
+source = "unverified"
+media_id = "624415D4"
+size = 7838695424
+sha1 = "b599d8de7391e8b340bc8d3a557ee66d0e5501b6"
+default_xex_sha1 = "1ddb7b20a757eb9807cd5703be9181674571c0da"
+
+# The USA retail disc is not in the library, only the fan undub (USA text, Japanese voices) as loose files.
+# Both variants carry the USA media id 45A9E23A and entry point 0x8237F018; they differ in 7 933 bytes.
+[[release]]
+id = "x360-us-undub"
+platform = "xbox360"
+region = "USA (undub)"
+title = "Tales of Vesperia (USA, Japanese voices)"
+status = "analysis"
+cpu = "Xenon"
+title_id = "4E4D07E9"
+
+[[release.dump]]
+name = "Tales of Vesperia USA UNDUB: default.xex"
+kind = "translation"
+source = "unverified"
+media_id = "45A9E23A"
+size = 6238208
+sha1 = "3877b191a95b36930516eb715bf7f13706996cf0"
+
+[[release.dump]]
+name = "Tales of Vesperia USA UNDUB DISPFIX: default.xex"
+kind = "translation"
+source = "unverified"
+media_id = "45A9E23A"
+size = 6238208
+sha1 = "c8a2addb7edc8b83b43d5f8e7c4feeb0a6675acb"
+
+# The two PS3 images are byte-identical; the folder name says "Japan Asia". Both are decrypted at image level;
+# EBOOT.BIN is a SELF whose executable is still encrypted (see docs/platforms.md).
+[[release]]
+id = "ps3-jp"
+platform = "playstation3"
+region = "Japan, Asia"
+title = "Tales of Vesperia (PS3)"
+status = "analysis"
+cpu = "Cell PPU/SPU"
+title_id = "BLJS10053"
+
+[[release.dump]]
+name = "Tales of Vesperia (Japan)"
+kind = "retail"
+source = "unverified"
+size = 8854437888
+sha1 = "817e630461396fbe12a4a3ea00b4fd04d96fda71"
+
+[[release.dump]]
+name = "Tales of Vesperia (Japan, Asia)"
+kind = "retail"
+source = "unverified"
+size = 8854437888
+sha1 = "817e630461396fbe12a4a3ea00b4fd04d96fda71"
+
+[[release]]
+id = "ps3-jp-demo"
+platform = "playstation3"
+region = "Japan"
+title = "Tales of Vesperia (demo)"
+status = "planned"
+cpu = "Cell PPU/SPU"
+title_id = "NPJB90185"
+
+[[release.dump]]
+name = "Tales of Vesperia (Japan) (Demo) JP0700-NPJB90185_00-Z000010000000000"
+kind = "demo"
+source = "unverified"
+size = 295239344
+sha1 = "6c65cf0f23e1c7cf1ad7d48222c4b1269176556a"
+
+# PS3 DLC, content ids JP0700-BLJS10053_00-C0xxxxxxxxxxxxxxx. Packages are encrypted; identification only.
+[[release]]
+id = "ps3-jp-dlc"
+platform = "playstation3"
+region = "Japan"
+title = "Tales of Vesperia (PS3) DLC trial skill sets"
+status = "planned"
+cpu = "Cell PPU/SPU"
+title_id = "BLJS10053"
+
+[[release.dump]]
+name = "Estellise-you Otameshi Skill Set (C01747)"
+kind = "dlc"
+source = "unverified"
+sha1 = "2aae3c579a12c0f6015868532004cfb378a70129"
+
+[[release.dump]]
+name = "Flynn-you Otameshi Skill Set (C01963)"
+kind = "dlc"
+source = "unverified"
+sha1 = "59b047d78bc196ab3e169ec513905f738c4a16be"
+
+[[release.dump]]
+name = "Gousei Otameshi Set (C01685)"
+kind = "dlc"
+source = "unverified"
+sha1 = "3ff93c7451913ef929255cda9fa79f93f020a97c"
+
+[[release.dump]]
+name = "Judice-you Otameshi Skill Set (C01751)"
+kind = "dlc"
+source = "unverified"
+sha1 = "8a3448f61b1fb75babdb10224ab6bc8e20aeee96"
+
+[[release.dump]]
+name = "Karol-you Otameshi Skill Set (C01748)"
+kind = "dlc"
+source = "unverified"
+sha1 = "4774d2081bbb23ec18b228379a7b0a19a9bc22af"
+
+[[release.dump]]
+name = "Muryou Gumi Set (C01755)"
+kind = "dlc"
+source = "unverified"
+sha1 = "100956464cc68d310f6e72b79e3292b4d6c6dae9"
+
+[[release.dump]]
+name = "Patty-you Otameshi Skill Set"
+kind = "dlc"
+source = "unverified"
+sha1 = "0ed905cd5757df849f1f707a63995b877a0a85b7"
+
+[[release.dump]]
+name = "Raven-you Otameshi Skill Set"
+kind = "dlc"
+source = "unverified"
+sha1 = "65cdbd71bc5bf8097c36307da3865f03ef3b2266"
+
+[[release.dump]]
+name = "Repede-you Otameshi Skill Set"
+kind = "dlc"
+source = "unverified"
+sha1 = "7be7c1b831002ae96569f8f60363a50cc5db7a2f"
+
+[[release.dump]]
+name = "Rita-you Otameshi Skill Set"
+kind = "dlc"
+source = "unverified"
+sha1 = "0df5d8e437cde8680a255b2af58192ca56994dc8"
+
+[[release.dump]]
+name = "Yuri-you Otameshi Skill Set"
+kind = "dlc"
+source = "unverified"
+sha1 = "53bb0ce99633193932e811867841d9be2826d61e"
+
+# Tales of Vesperia Definitive Edition (2019): a rebuild of the game, not the Xbox 360/PS3 program. The owner's NSPs
+# hold encrypted NCAs: identification only (docs/adr/0001). The same files sit in two folders of the library.
+[[release]]
+id = "switch-us"
+platform = "nintendo-switch"
+region = "USA"
+title = "Tales of Vesperia Definitive Edition"
+status = "planned"
+cpu = "AArch64"
+title_id = "01002C0008E52000"
+
+[[release.dump]]
+name = "Tales of Vesperia Definitive Edition [01002C0008E52000][v0][Base]"
+kind = "retail"
+source = "unverified"
+size = 13822828300
+sha1 = "5a8d0d368b9545c165399022c21d925242177ebc"
+
+[[release.dump]]
+name = "Tales of Vesperia Definitive Edition [01002C0008E52800][US][v131072][Up v1.0.2]"
+kind = "retail"
+source = "unverified"
+size = 323205077
+sha1 = "68583b87c6bd7a4e86f003f88ac64bb55d25b948"
+
+[[release.dump]]
+name = "Adventurer Starter Pack [01002C0008E53001][v0]"
+kind = "dlc"
+source = "unverified"
+size = 122017
+sha1 = "bd6a83c0c3649945bffe2510d8b0508776f55ad7"
+
+[[release.dump]]
+name = "Costume Pack [01002C0008E53002][v0]"
+kind = "dlc"
+source = "unverified"
+size = 122017
+sha1 = "c8b19c659ce008db8985c55b25f88952f2809562"
+
+# Not in the library: PS4, Xbox One, Windows (Definitive Edition), Japanese/European Switch editions, USA Xbox 360 retail disc.
