@@ -59,3 +59,22 @@ def test_read_svo_checks_entries_fit_the_file(tmp_path, capsys):
     cut.write_bytes(build({"A.DAT": 5000})[:0x1000])
     assert svo.main(["svo", str(cut)]) == 1
     assert "runs past the end" in capsys.readouterr().err
+
+
+def build_mask8d(files: dict[str, int]) -> bytes:
+    """FPS4 with the SYSPACK layout: offset, size, name, one unknown u32 (mask 0x8D, entry 0x2C)."""
+    n = len(files) + 1
+    out = bytearray(b"FPS4" + struct.pack(">III", n, svo.HEADER_SIZE, 0x10))
+    out += struct.pack(">HHII", 0x2C, 0x8D, 0, svo.HEADER_SIZE + n * 0x2C)
+    off = svo.HEADER_SIZE + n * 0x2C
+    for i, (name, size) in enumerate(files.items()):
+        out += struct.pack(">II", off, size) + name.encode().ljust(32, b"\0") + struct.pack(">I", 100 + i)
+        off += size
+    out += struct.pack(">II", off, 0) + b"\0" * 32 + struct.pack(">I", 0)
+    return bytes(out).ljust(off, b"\0")
+
+
+def test_mask_8d_layout_keeps_unknown_field():
+    s = svo.parse(build_mask8d({"A.TXM": 16, "B.TXV": 32}))
+    assert [(e.name, e.size, e.extra) for e in s.entries] == [("A.TXM", 16, (100,)), ("B.TXV", 32, (101,))]
+    assert s.entries[1].offset == s.entries[0].offset + 16
