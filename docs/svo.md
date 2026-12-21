@@ -14,7 +14,7 @@ A `.svo` is an **FPS4** archive, big-endian on Xbox 360 and PS3 (the parser also
 | `0x14` | `0x00010000`, meaning unknown |
 | `0x18` | end of the entry table |
 
-Entry (`0x2C` bytes): `u32 offset`, `u32 padded size`, `u32 size`, `char name[32]`. The last entry has an empty name and zero sizes; its offset is the end of the archive and equals the file size.
+Entry (`0x2C` bytes): `u32 offset`, `u32 padded size`, `u32 size`, `char name[32]` (field mask `0x0F`). Other masks list the fields in mask-bit order (`0x1` offset, `0x2` padded size, `0x4` size, `0x8` name, any other bit one unknown `u32`); `LIB_DATA/SYSPACK.DAT` on PS3 uses mask `0x8D` (offset, size, name, one unknown word). The last entry has an empty name and zero sizes; its offset is the end of the archive and equals the file size.
 
 ## Findings
 
