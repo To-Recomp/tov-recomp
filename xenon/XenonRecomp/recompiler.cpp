@@ -2287,6 +2287,30 @@ bool Recompiler::Recompile(
             println("\t{} = {};", v(insn.operands[0]), vTemp());
             break;
 
+        case 3: // 2 half floats (last word of the source), z = 0, w = 1
+            for (size_t i = 0; i < 2; i++)
+                println("\t{}.f32[{}] = float(__builtin_bit_cast(_Float16, {}.u16[{}]));", vTemp(), 3 - i, v(insn.operands[1]), 1 - i);
+            println("\t{}.f32[1] = 0.0f;", vTemp());
+            println("\t{}.f32[0] = 1.0f;", vTemp());
+            println("\t{} = {};", v(insn.operands[0]), vTemp());
+            break;
+
+        case 4: // 4 signed normalised shorts (last doubleword of the source): 3.0f with the short added to the mantissa
+            for (size_t i = 0; i < 4; i++)
+            {
+                println("\t{}.f32 = 3.0f;", temp());
+                println("\t{}.s32 += {}.s16[{}];", temp(), v(insn.operands[1]), 3 - i);
+                println("\t{}.f32[{}] = {}.f32;", vTemp(), 3 - i, temp());
+            }
+            println("\t{} = {};", v(insn.operands[0]), vTemp());
+            break;
+
+        case 5: // 4 half floats (last doubleword of the source)
+            for (size_t i = 0; i < 4; i++)
+                println("\t{}.f32[{}] = float(__builtin_bit_cast(_Float16, {}.u16[{}]));", vTemp(), 3 - i, v(insn.operands[1]), 3 - i);
+            println("\t{} = {};", v(insn.operands[0]), vTemp());
+            break;
+
         default:
             println("\t__builtin_debugtrap();");
             break;
