@@ -12,7 +12,7 @@
 
 How to produce them, with tools that exist outside this project (their documentation, not this repository, is the reference):
 
-- **XEX**: an Xbox 360 XEX utility that decrypts and decompresses a retail `default.xex` into a plain PE (several exist; the Xenia emulator project and static-recompiler projects document this step).
+- **XEX**: XexTool v6.3 by xorloser (`xextool.exe`, a Windows program; it runs under Wine). `xextool -l default.xex` prints the header; `xextool -b default.pe default.xex` writes the basefile, a plain PE (`MZ`, PowerPC, image base `0x82000000`, size equal to the XEX image size). The Vesperia XEX files are encrypted but not LZX-compressed (the "basic" compression flag means uncompressed). Run it on a copy outside this repository; the tool and its output never enter a To-Recomp repository.
 - **SELF**: an emulator or a PS3 SELF tool that decrypts the executable of a game you own into an ELF (RPCS3 documents its own handling).
 - **NSP**: a Switch container tool that extracts a title you dumped from your own console, with your own keys, into `exefs` and `romfs`.
 
