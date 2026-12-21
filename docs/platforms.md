@@ -26,7 +26,7 @@ Not in the library: the USA Xbox 360 retail disc, the Japanese/European Switch e
 ## PlayStation 3
 
 - The two ISOs are byte-identical. Their sectors are decrypted (the ISO 9660 tree, `PARAM.SFO` and the `EBOOT.BIN` SELF header are readable); the SELF payload is still encrypted. The player supplies the decrypted ELF.
-- Same `*.SVO` set as the Xbox 360 (`AI`, `BTL`, `CHARA` split in two extents, `CHAT`, `COMMON`, `EFFECT`, `ITEM`, `MAP`, `MENU`, `MG`, `NPC`, `SND`, `STRING`, `UI`) and `SCENARIO.DAT`, so one data-format tool serves both.
+- Same `*.SVO` set as the Xbox 360 (`AI`, `BTL`, `CHARA` split in two extents, `CHAT`, `COMMON`, `EFFECT`, `ITEM`, `MAP`, `MENU`, `MG`, `NPC`, `SND`, `STRING`, `UI`) and `SCENARIO.DAT`, so one data-format tool serves both. The two ISOs list the same files and sizes (`tools/ps3iso.py diff`).
 
 ## Switch Definitive Edition
 
