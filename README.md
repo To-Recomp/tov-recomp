@@ -11,6 +11,7 @@ Status: M0, analysis. Every release in the owner's library is identified and its
 - `tools/dump_identify.py dumps.toml <file-or-folder>...`: reads the header of an Xbox 360 or PS3 disc image, a `default.xex`, a PS3 package or the entry list of an NSP, hashes it and matches it against `dumps.toml`. Read-only, never decrypts. `python3 -m pytest tests`.
 - `tools/xiso.py ls|extract|diff`: read-only XDVDFS lister and extractor for Xbox 360 images (data files only; nothing is decrypted).
 - `tools/svo.py file.svo...`: lists the entries of a `.svo` (FPS4) archive; format notes in `docs/svo.md`.
+- `tools/input_check.py <path>...`: says whether a file or folder is the plain input `prepare` accepts (`docs/input.md`), or what to supply instead.
 
 Not affiliated with or endorsed by Bandai Namco Entertainment, Microsoft, Sony Interactive Entertainment, Nintendo or any game publisher or developer. This project contains no game files; you bring your own copy of the game.
 
