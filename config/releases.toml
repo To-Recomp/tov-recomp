@@ -1,0 +1,51 @@
+# Per-release facts measured on the owner's dumps with tools/dump_identify.py, tools/xiso.py, tools/ps3iso.py and tools/svo.py.
+# Read by the tools and the future `prepare` step; nothing here is copied from game data. Ids match dumps.toml.
+format = 1
+
+[[release]]
+id = "x360-jp"
+title_id = "4E4D07E9"
+media_id = "16198D2F"
+xex_version = 4
+entry_point = 0x8237A718
+load_address = 0x82000000
+default_xex_size = 6238208
+xgd_partition = 0xFD90000
+archives = ["ai", "btl", "chara", "chat", "common", "cook", "effect", "item", "map", "menu", "mg", "string", "UI"]
+
+[[release]]
+id = "x360-eu"
+title_id = "4E4D0805"
+media_id = "624415D4"
+xex_version = 2
+entry_point = 0x8237BB38
+load_address = 0x82000000
+default_xex_size = 6238208
+xgd_partition = 0xFD90000
+archives = ["ai", "btl", "chara", "chat", "common", "cook", "effect", "item", "map", "menu", "mg", "string", "UI"]
+languages = ["us", "uk", "fr", "de"]
+
+[[release]]
+id = "x360-us-undub"
+title_id = "4E4D07E9"
+media_id = "45A9E23A"
+xex_version = 1
+entry_point = 0x8237F018
+load_address = 0x82000000
+default_xex_size = 6238208
+
+[[release]]
+id = "ps3-jp"
+title_id = "BLJS10053"
+param_sfo_version = "01.01"
+param_sfo_app_ver = "01.00"
+ps3_system_ver = "02.7600"
+eboot_size = 9267776
+archives = ["AI", "BTL", "CHARA", "CHAT", "COMMON", "EFFECT", "ITEM", "MAP", "MENU", "MG", "NPC", "SND", "STRING", "UI"]
+split_files = ["CHARA.SVO", "MAP.SVO"]   # two ISO 9660 extents each
+
+[[release]]
+id = "switch-us"
+title_id = "01002C0008E52000"
+update_title_id = "01002C0008E52800"
+update_version = 131072

@@ -2,7 +2,7 @@
 
 to-recomp/tov-recomp
 
-Static recompilation of Tales of Vesperia (Xbox 360 2008, PlayStation 3 2009, Definitive Edition 2019). One repository, per-platform targets: Xbox 360 (Xenon PowerPC), PS3 (Cell PPU/SPU), Switch (AArch64). The game is prepared once from your own dump, then runs without it. Known dumps and their status: `dumps.toml`. Per-platform findings and the order of work: `docs/platforms.md`. Decisions: `docs/adr/`.
+Static recompilation of Tales of Vesperia (Xbox 360 2008, PlayStation 3 2009, Definitive Edition 2019). One repository, per-platform targets: Xbox 360 (Xenon PowerPC), PS3 (Cell PPU/SPU), Switch (AArch64). The game is prepared once from your own dump, then runs without it. Known dumps and their status: `dumps.toml`. Per-release facts read by the tools: `config/releases.toml`. Per-platform findings and the order of work: `docs/platforms.md`; containers: `docs/svo.md`, `docs/data.md`; plain input: `docs/input.md`. Decisions: `docs/adr/`.
 
 Status: M0, analysis. Every release in the owner's library is identified and its executable header read; no recompiler output yet.
 
