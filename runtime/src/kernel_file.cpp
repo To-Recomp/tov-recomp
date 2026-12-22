@@ -102,6 +102,13 @@ static inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
 static void OpenCommon(PPCContext& ctx, uint32_t disposition, uint32_t options) {
     const std::string guest = ObjectName(ctx.r5.u32);
     Resolved r = Resolve(guest);
+    // Movies need the XMV player and XMA decoder (not implemented): report them missing so the game skips them.
+    // TOV_PLAY_MOVIES=1 opens them anyway.
+    static const bool play_movies = getenv("TOV_PLAY_MOVIES") != nullptr;
+    if (!play_movies && Lower(guest).find("\\movie\\") != std::string::npos && Lower(guest).rfind(".dat") != std::string::npos) {
+        r.exists = false;
+        r.writable = false;
+    }
     Log("open '%s' -> '%s' %s disp=%u\n", guest.c_str(), r.host.c_str(), r.exists ? "exists" : "missing", disposition);
     const bool want_create = disposition == 0 || disposition == 2 || disposition == 3 || disposition == 5;
     if (r.host.empty() || (!r.exists && !(want_create && r.writable))) {

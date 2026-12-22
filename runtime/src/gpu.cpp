@@ -68,6 +68,8 @@ void WriteRegister(uint32_t index, uint32_t value) {
 // Stores a 32-bit value the way the GPU writes it to memory with the given endian mode.
 void GpuStore(uint32_t address_with_endian, uint32_t value) {
     const auto endian = static_cast<xenos::Endian>(address_with_endian & 3);
+    if (((address_with_endian & 0x1FFFFFFC) >> 6) == (0x0d022000u >> 6))
+        Log("GpuStore 0x%08x endian %u value 0x%08x\n", address_with_endian, unsigned(endian), value);
     Store32(GpuAddr(address_with_endian & ~3u), Swap32(xenos::GpuSwap(value, endian)));
 }
 uint32_t GpuLoad(uint32_t address_with_endian) {
@@ -153,6 +155,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         case xenos::PM4_INDIRECT_BUFFER_PFD: {
             const uint32_t ptr = s.Read();
             const uint32_t len = s.Read() & 0xFFFFF;
+            if (getenv("TOV_GPU_IBLOG")) Log("IB 0x%08x len %u\n", ptr, len);
             Stream ib{GpuAddr(ptr), 0, false, 0, len};
             ExecuteStream(ib);
         } break;
@@ -308,6 +311,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         case xenos::PM4_SET_BIN_SELECT: { const uint64_t hi = s.Read(); g_bin_select = (hi << 32) | s.Read(); } break;
         case xenos::PM4_INTERRUPT: {
             const uint32_t mask = s.Read();
+            Log("INTERRUPT mask 0x%x fn 0x%08x scratch regs 578=%x 57c=%x 57d=%x umsk=%x addr=%x\n", mask, g_interrupt_fn, g_regs[0x578], g_regs[0x57C], g_regs[0x57D], g_regs[XE_GPU_REG_SCRATCH_UMSK], g_regs[XE_GPU_REG_SCRATCH_ADDR]);
             for (int n = 0; n < 6; ++n)
                 if ((mask & (1u << n)) && g_interrupt_fn) {
                     if (PPCFunc* fn = FunctionAt(g_interrupt_fn)) CallGuest(fn, 1, g_interrupt_user, n);
@@ -370,6 +374,8 @@ void Run() {
             static uint32_t last_logged = ~0u;
             if (pktlog && last_logged != wptr) { last_logged = wptr; Log("CP idle at wptr %u\n", wptr); }
             if (g_writeback) Store32(g_writeback, g_rptr);
+            static uint64_t idle = 0;
+            if (++idle % 20000 == 0) Log("CP idle: rptr=wptr=%u of %u dwords, writeback 0x%08x -> %u\n", g_rptr, g_ring_dwords, g_writeback, g_writeback ? Load32(g_writeback) : 0);
             std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
         }

@@ -1,6 +1,7 @@
 // Force-included into every generated source file (see CMakeLists.txt): routes indirect guest calls through the runtime
 // so that a call to an address with no recompiled function is reported instead of crashing. GPL v3, see ../../LICENSE.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <type_traits>
 struct PPCContext;
@@ -17,4 +18,12 @@ inline T Div(T a, T b) {
     }
     return a / b;
 }
+
+// mftb: the 360 time base ticks at 50 MHz (KeQueryPerformanceFrequency); the host TSC would run ~60x too fast.
+inline uint64_t TimeBase() {
+    const auto ns = std::chrono::steady_clock::now().time_since_epoch().count();
+    return static_cast<uint64_t>(ns) / 20;
 }
+}
+
+#define PPC_CALL_INDIRECT_FUNC(x) tov::CallIndirect(ctx, base, x)

@@ -1310,6 +1310,11 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
                 (unsigned long long)g_frame_counter, (unsigned long long)vs->hash, (unsigned long long)ps->hash, prim_type, num_indices, index ? 1 : 0, targets.w, targets.h,
                 written, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth, scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height, key.cull,
                 key.blend[0][0], key.write_mask[0], key.depth_test, key.depth_write, bound.size());
+    if (trace && rect && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+        fprintf(stderr, "[rect f%llu] ps c0 %g %g %g %g c1 %g %g %g %g blend src %u dst %u fn %u\n", (unsigned long long)g_frame_counter,
+                F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 1]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 2]),
+                F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 3]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 4]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 5]),
+                F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 6]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 7]), key.blend[0][1], key.blend[0][2], key.blend[0][3]);
     const uint32_t dyn_off = uint32_t(ubo_off);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1, &g_frames[g_frame].set0, 1, &dyn_off);
     if (set1) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 1, 1, &set1, 0, nullptr);
@@ -1482,6 +1487,25 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     // TOV_SCREENSHOT_EVERY=N also captures every N-th frame from TOV_SCREENSHOT_FRAME on; a "%u" in the path takes the frame number.
     static const uint64_t shot_every = getenv("TOV_SCREENSHOT_EVERY") ? strtoull(getenv("TOV_SCREENSHOT_EVERY"), nullptr, 10) : 0;
     const bool shot_now = shot_path && (g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
+    // TOV_GPU_DUMP_RESOLVED=<dir>: with the screenshot frame, also write every resolved surface (by destination address).
+    static const char* dump_dir = getenv("TOV_GPU_DUMP_RESOLVED");
+    struct Dumped { uint32_t phys, w, h; VkDeviceSize off; };
+    std::vector<Dumped> dumped;
+    if (dump_dir && shot_now) {
+        for (auto& [phys, img] : g_resolved) {
+            if (img.format != VK_FORMAT_R8G8B8A8_UNORM && img.format != VK_FORMAT_B8G8R8A8_UNORM) continue;
+            Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkDeviceSize off;
+            RingAlloc(VkDeviceSize(img.width) * img.height * 4, 16, &off);
+            VkBufferImageCopy c{};
+            c.bufferOffset = off;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.imageExtent = {img.width, img.height, 1};
+            vkCmdCopyImageToBuffer(Cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_frames[g_frame].ring.buffer, 1, &c);
+            Barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            dumped.push_back({phys, img.width, img.height, off});
+        }
+    }
     VkDeviceSize shot_off = 0;
     uint32_t shot_w = 0, shot_h = 0;
     bool shot_rgba = true;
@@ -1513,6 +1537,18 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     }
     sc_barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     SubmitFrame(true, true);
+    if (!dumped.empty()) {
+        VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
+        for (const auto& d : dumped) {
+            char name[512];
+            snprintf(name, sizeof name, "%s/res_%08x_%ux%u.ppm", dump_dir, d.phys, d.w, d.h);
+            if (FILE* o = fopen(name, "wb")) {
+                fprintf(o, "P6\n%u %u\n255\n", d.w, d.h);
+                for (uint32_t i = 0; i < d.w * d.h; ++i) fwrite(f.ring.map + d.off + 4 * i, 1, 3, o);
+                fclose(o);
+            }
+        }
+    }
     if (shot_w) {
         VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
         char shot_name[512];

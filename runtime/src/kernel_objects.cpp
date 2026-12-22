@@ -258,6 +258,13 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle) {
 PPC_FUNC(__imp__ObDereferenceObject) { Ret(ctx, 0); }
 PPC_FUNC(__imp__ObReferenceObject) { Ret(ctx, 0); }
 
+static thread_local KObject* t_self = nullptr;
+
+static void FinishThread(KObject* o, uint32_t code) {
+    { std::lock_guard<std::mutex> lock(o->m); o->exit_code = code; o->finished = true; }
+    o->cv.notify_all();
+}
+
 // ExCreateThread(HANDLE*, stack size, thread id*, xapi startup, start routine, context, flags)
 // The guest runs `xapi startup(start routine, context)` on the new thread (CREATE_SUSPENDED = flag 1).
 PPC_FUNC(__imp__ExCreateThread) {
@@ -273,15 +280,18 @@ PPC_FUNC(__imp__ExCreateThread) {
             std::unique_lock<std::mutex> lock(raw->m);
             raw->cv.wait(lock, [&] { return !raw->suspended; });
         }
-        tov::Log("guest thread starts at 0x%08x\n", startup);
-        PPCFunc* fn = tov::FunctionAt(startup);
+        t_self = raw;
+        tov::Log("guest thread starts at 0x%08x routine 0x%08x\n", startup, routine);
+        // Without an xapi startup the routine itself is the entry point and receives the context.
+        const uint32_t entry = startup ? startup : routine;
+        PPCFunc* fn = tov::FunctionAt(entry);
         if (!fn) {
-            fprintf(stderr, "[tov] thread start 0x%08x has no recompiled function\n", startup);
+            fprintf(stderr, "[tov] thread start 0x%08x has no recompiled function\n", entry);
             _exit(4);
         }
-        const uint32_t r = tov::CallGuest(fn, routine, context);
-        { std::lock_guard<std::mutex> lock(raw->m); raw->exit_code = r; raw->finished = true; }
-        raw->cv.notify_all();
+        const uint32_t r = startup ? tov::CallGuest(fn, routine, context) : tov::CallGuest(fn, context, 0);
+        tov::Log("guest thread routine 0x%08x returned 0x%x\n", routine, r);
+        FinishThread(raw, r);
     });
     const uint32_t h = NewHandle(o);
     tov::Log("ExCreateThread -> 0x%x start 0x%08x routine 0x%08x suspended=%d lr 0x%llx\n", h, startup, routine, int(o->suspended), (unsigned long long)ctx.lr);
@@ -301,7 +311,12 @@ PPC_FUNC(__imp__NtSuspendThread) { Ret(ctx, tov::kStatusSuccess); }
 PPC_FUNC(__imp__KeSetBasePriorityThread) { Ret(ctx, 0); }
 PPC_FUNC(__imp__KeQueryBasePriorityThread) { Ret(ctx, 0); }
 PPC_FUNC(__imp__KeSetAffinityThread) { Ret(ctx, 0); }
-PPC_FUNC(__imp__ExTerminateThread) { pthread_exit(nullptr); }
+// A terminated thread is signalled like a returned one: the guest joins it with a wait on the thread handle.
+PPC_FUNC(__imp__ExTerminateThread) {
+    tov::Log("ExTerminateThread(0x%x)\n", ctx.r3.u32);
+    if (t_self) FinishThread(t_self, ctx.r3.u32);
+    pthread_exit(nullptr);
+}
 
 // KeDelayExecutionThread(mode, alertable, interval*)
 PPC_FUNC(__imp__KeDelayExecutionThread) {
