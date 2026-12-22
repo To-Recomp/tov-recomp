@@ -1,6 +1,7 @@
 // XAM (user, content, locale, loader) and a few xboxkrnl/Xex imports with no real backend yet: they report "no user, no
 // device, English/Japanese console" so the game continues. GPL v3, see ../../LICENSE.
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <dirent.h>
 #include <map>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <unistd.h>
 
+#include "audio_out.h"
 #include "format.h"
 #include "guest.h"
 
@@ -251,12 +253,21 @@ IGNORE_UI(ExRegisterTitleTerminateNotification)
 IGNORE_UI(XamTaskCloseHandle)
 
 // ---- locale and hardware description
-PPC_FUNC(__imp__XGetLanguage) { Ret(ctx, 2); }       // X_LANGUAGE_JAPANESE
-PPC_FUNC(__imp__XGetGameRegion) { Ret(ctx, 0x40); }  // [INFERENCE] the Japan region flag; not read from the XEX header
+// The game picks its sound and text files by region and language (the JP disc has StrConfig.stp, a US one US_StrConfig.stp).
+// The region is the XEX header's region flags (0xFD00 on the Japan/Korea disc); both can be set with --region and --language.
+namespace tov { uint32_t g_game_region = 0xFD00, g_language = 2; }  // 2 = X_LANGUAGE_JAPANESE
+PPC_FUNC(__imp__XGetLanguage) { Ret(ctx, tov::g_language); }
+PPC_FUNC(__imp__XGetGameRegion) { Ret(ctx, tov::g_game_region); }
 PPC_FUNC(__imp__XGetAVPack) { Ret(ctx, 6); }         // HDMI
-// ExGetXConfigSetting(category, setting, buffer, buffer size, returned size*): zero-filled success
+// ExGetXConfigSetting(category, setting, buffer, buffer size, returned size*): zero-filled success, except the settings that
+// choose language, region and video flags. Category 2 secured (AV region 2), 3 user (language 9, video flags 3).
 PPC_FUNC(__imp__ExGetXConfigSetting) {
     if (ctx.r5.u32 && ctx.r6.u32) memset(Ptr<void>(ctx.r5.u32), 0, ctx.r6.u32);
+    if (ctx.r6.u32 >= 4) {
+        if (ctx.r3.u32 == 3 && ctx.r4.u32 == 9) Store32(ctx.r5.u32, tov::g_language);
+        if (ctx.r3.u32 == 3 && ctx.r4.u32 == 3) Store32(ctx.r5.u32, 0x00040000);  // 16:9
+        if (ctx.r3.u32 == 2 && ctx.r4.u32 == 2) Store32(ctx.r5.u32, 0x200);       // NTSC-J AV region
+    }
     if (ctx.r7.u32) Store32(ctx.r7.u32, ctx.r6.u32);
     Ret(ctx, 0);
 }
@@ -307,13 +318,14 @@ PPC_FUNC(__imp__RtlCompareStringN) {
 }
 
 // ---- audio: contexts and render-driver clients are created and ignored (no sound yet)
-PPC_FUNC(__imp__XMACreateContext) { Store32(ctx.r3.u32, AllocVirtual(0x1000, 0x1000)); Ret(ctx, 0); }
+PPC_FUNC(__imp__XMACreateContext) { Log("XMACreateContext\n"); Store32(ctx.r3.u32, AllocVirtual(0x1000, 0x1000)); Ret(ctx, 0); }
 PPC_FUNC(__imp__XMAReleaseContext) {}
 // XAudioRegisterRenderDriverClient(&{callback, argument}, &handle): the console calls the guest callback whenever the audio
 // hardware wants the next frame of 256 samples at 48 kHz (every 5.33 ms); the title's audio thread waits on it. There is no
 // audio output yet, so frames are only paced.
 PPC_FUNC(__imp__XAudioRegisterRenderDriverClient) {
     const uint32_t callback = Load32(ctx.r3.u32), argument = Load32(ctx.r3.u32 + 4);
+    fprintf(stderr, "[tov] XAudioRegisterRenderDriverClient callback 0x%x argument 0x%x\n", callback, argument);
     static std::atomic<uint32_t> clients{0};
     const uint32_t index = clients.fetch_add(1);
     if (ctx.r4.u32) Store32(ctx.r4.u32, 0x41550000 | (index + 1));
@@ -325,11 +337,27 @@ PPC_FUNC(__imp__XAudioRegisterRenderDriverClient) {
             next += std::chrono::microseconds(5333);
             std::this_thread::sleep_until(next);
             CallGuest(fn, argument, 0, 4);
+            static std::atomic<uint64_t> calls{0};
+            if (++calls % 400 == 1) fprintf(stderr, "[tov] audio callback returned, call %llu\n", (unsigned long long)calls.load());
         }
     }).detach();
     Ret(ctx, 0);
 }
 PPC_FUNC(__imp__XAudioUnregisterRenderDriverClient) { Ret(ctx, 0); }
-PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { Ret(ctx, 0); }
+PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) {
+    static std::atomic<uint64_t> frames{0}, loud{0};
+    float peak = 0;
+    for (int i = 0; i < 256 * 6; ++i) {
+        const uint32_t raw = Load32(ctx.r4.u32 + 4 * i);
+        float f;
+        memcpy(&f, &raw, 4);
+        peak = std::max(peak, std::fabs(f));
+    }
+    if (frames == 0) fprintf(stderr, "[tov] first XAudioSubmitRenderDriverFrame driver 0x%x samples 0x%x\n", ctx.r3.u32, ctx.r4.u32);
+    if (peak > 0.0001f) loud++;
+    tov::audio::SubmitFrame(ctx.r4.u32);
+    if (++frames % 400 == 0) fprintf(stderr, "[tov] audio frames %llu, with sound %llu, last peak %g\n", (unsigned long long)frames.load(), (unsigned long long)loud.load(), peak);
+    Ret(ctx, 0);
+}
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolumeChangeMask) { Ret(ctx, 0); }

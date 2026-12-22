@@ -156,23 +156,38 @@ void RegisterKThread(uint32_t kthread) {
 }
 }  // namespace
 
-uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
-    constexpr uint32_t kStackSize = 0x100000;
-    thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
-    if (!t_stack) t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
-    const uint32_t stack = t_stack;
-    const uint32_t pcr = stack + kStackSize;  // thread block above the stack: r13 points here
-    Ptr<uint8_t>(pcr)[268] = uint8_t(cpu);   // processor number the thread runs on (PCR+0x10C)
+namespace {
+constexpr uint32_t kStackSize = 0x100000;
+thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
+thread_local uint32_t t_pcr = 0;
+
+// Creates the calling host thread's stack and thread block (PCR) on first use.
+void EnsureThreadBlock() {
+    if (t_pcr) return;
+    t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
+    const uint32_t pcr = t_stack + kStackSize;  // thread block above the stack: r13 points here
+    t_pcr = pcr;
     // PCR+0x100 is the current KTHREAD; the guest reads the thread id at KTHREAD+0x14C (sub_82379DF0) to tell its threads apart.
     static std::atomic<uint32_t> next_thread_id{1};
-    thread_local const uint32_t t_thread_id = next_thread_id++;
     const uint32_t kthread = pcr + 0x1000;
     Store32(pcr + 0x100, kthread);
-    Store32(kthread + 0x14C, t_thread_id);
-    thread_local const bool t_registered = (RegisterKThread(kthread), true);
-    (void)t_registered;
-    Store32(pcr + 0x70, stack + kStackSize);  // stack base
-    Store32(pcr + 0x74, stack);               // stack limit
+    Store32(kthread + 0x14C, next_thread_id++);
+    RegisterKThread(kthread);
+    Store32(pcr + 0x70, t_stack + kStackSize);  // stack base
+    Store32(pcr + 0x74, t_stack);               // stack limit
+}
+}  // namespace
+
+uint8_t* ThreadCpuByte() {
+    EnsureThreadBlock();
+    return Ptr<uint8_t>(t_pcr) + 268;  // processor number the thread runs on (PCR+0x10C)
+}
+void SetCurrentCpu(uint32_t cpu) { *ThreadCpuByte() = uint8_t(cpu); }
+
+uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
+    EnsureThreadBlock();
+    const uint32_t stack = t_stack, pcr = t_pcr;
+    if (cpu != kKeepCpu) Ptr<uint8_t>(pcr)[268] = uint8_t(cpu);
     PPCContext ctx{};
     ctx.r1.u64 = stack + kStackSize - 0x100;
     ctx.r13.u64 = pcr;

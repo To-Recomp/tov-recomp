@@ -1,5 +1,6 @@
 // Handles, events, semaphores, threads and waits of xboxkrnl. GPL v3, see ../../LICENSE.
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -23,6 +24,8 @@ struct KObject {
     bool finished = false;                         // threads
     uint32_t exit_code = 0;
     bool suspended = false;
+    uint32_t cpu = 0;                              // processor number the thread reports
+    std::atomic<uint8_t*> cpu_byte{nullptr};       // where the running thread keeps it
     std::thread host;
     // guest address of the object header handed out by ObReferenceObjectByHandle (0 = none)
     uint32_t guest_object = 0;
@@ -272,6 +275,7 @@ PPC_FUNC(__imp__ExCreateThread) {
     o->kind = KObject::Thread;
     const uint32_t startup = ctx.r6.u32, routine = ctx.r7.u32, context = ctx.r8.u32, flags = ctx.r9.u32;
     o->suspended = flags & 1;
+    if (flags >> 24) o->cpu = uint32_t(__builtin_ctz(flags >> 24));  // the top byte of the creation flags is a processor mask
     static uint32_t next_id = 2;
     if (ctx.r5.u32) Store32(ctx.r5.u32, next_id++);
     KObject* raw = o.get();
@@ -281,6 +285,8 @@ PPC_FUNC(__imp__ExCreateThread) {
             raw->cv.wait(lock, [&] { return !raw->suspended; });
         }
         t_self = raw;
+        *tov::ThreadCpuByte() = uint8_t(raw->cpu);
+        raw->cpu_byte = tov::ThreadCpuByte();
         tov::Log("guest thread starts at 0x%08x routine 0x%08x\n", startup, routine);
         // Without an xapi startup the routine itself is the entry point and receives the context.
         const uint32_t entry = startup ? startup : routine;
@@ -289,12 +295,12 @@ PPC_FUNC(__imp__ExCreateThread) {
             fprintf(stderr, "[tov] thread start 0x%08x has no recompiled function\n", entry);
             _exit(4);
         }
-        const uint32_t r = startup ? tov::CallGuest(fn, routine, context) : tov::CallGuest(fn, context, 0);
+        const uint32_t r = startup ? tov::CallGuest(fn, routine, context, raw->cpu) : tov::CallGuest(fn, context, 0, raw->cpu);
         tov::Log("guest thread routine 0x%08x returned 0x%x\n", routine, r);
         FinishThread(raw, r);
     });
     const uint32_t h = NewHandle(o);
-    tov::Log("ExCreateThread -> 0x%x start 0x%08x routine 0x%08x suspended=%d lr 0x%llx\n", h, startup, routine, int(o->suspended), (unsigned long long)ctx.lr);
+    tov::Log("ExCreateThread -> 0x%x start 0x%08x routine 0x%08x suspended=%d flags 0x%x lr 0x%llx\n", h, startup, routine, int(o->suspended), flags, (unsigned long long)ctx.lr);
     Store32(ctx.r3.u32, h);
     Ret(ctx, tov::kStatusSuccess);
 }
@@ -310,7 +316,15 @@ PPC_FUNC(__imp__KeResumeThread) { Resume(Load32(ctx.r3.u32)); Ret(ctx, 1); }
 PPC_FUNC(__imp__NtSuspendThread) { Ret(ctx, tov::kStatusSuccess); }
 PPC_FUNC(__imp__KeSetBasePriorityThread) { Ret(ctx, 0); }
 PPC_FUNC(__imp__KeQueryBasePriorityThread) { Ret(ctx, 0); }
-PPC_FUNC(__imp__KeSetAffinityThread) { Ret(ctx, 0); }
+// KeSetAffinityThread(KTHREAD*, mask): the lowest processor of the mask is the one the thread reports from then on.
+PPC_FUNC(__imp__KeSetAffinityThread) {
+    if (auto o = FromGuestObject(ctx.r3.u32); o && ctx.r4.u32) {
+        o->cpu = uint32_t(__builtin_ctz(ctx.r4.u32));
+        tov::Log("KeSetAffinityThread 0x%x mask 0x%x self %d lr 0x%llx\n", ctx.r3.u32, ctx.r4.u32, int(o.get() == t_self), (unsigned long long)ctx.lr);
+        if (uint8_t* byte = o->cpu_byte.load()) *byte = uint8_t(o->cpu);
+    }
+    Ret(ctx, 0);
+}
 // A terminated thread is signalled like a returned one: the guest joins it with a wait on the thread handle.
 PPC_FUNC(__imp__ExTerminateThread) {
     tov::Log("ExTerminateThread(0x%x)\n", ctx.r3.u32);

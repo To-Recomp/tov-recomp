@@ -37,8 +37,8 @@ constexpr KeyButton kKeyButtons[] = {
 };
 
 // TOV_INPUT_SCRIPT="<frame>:<button>:<hold frames>,..." presses buttons by itself at presented-frame numbers; for automated tests only.
-// Buttons: a b x y start back up down left right lb rb.
-struct Scripted { int64_t at, hold; uint16_t button; };
+// Buttons: a b x y start back up down left right lb rb; left stick: lup ldown lleft lright.
+struct Scripted { int64_t at, hold; uint16_t button; int16_t lx, ly; };
 std::vector<Scripted> LoadScript() {
     std::vector<Scripted> v;
     const char* e = getenv("TOV_INPUT_SCRIPT");
@@ -47,6 +47,7 @@ std::vector<Scripted> LoadScript() {
         {"a", kA}, {"b", kB}, {"x", kX}, {"y", kY}, {"start", kStart}, {"back", kBack}, {"up", kDpadUp}, {"down", kDpadDown},
         {"left", kDpadLeft}, {"right", kDpadRight}, {"lb", kLeftShoulder}, {"rb", kRightShoulder},
     };
+    static const struct { const char* name; int16_t lx, ly; } sticks[] = {{"lup", 0, 32767}, {"ldown", 0, -32767}, {"lleft", -32767, 0}, {"lright", 32767, 0}};
     std::string s = e;
     size_t pos = 0;
     while (pos < s.size()) {
@@ -58,18 +59,20 @@ std::vector<Scripted> LoadScript() {
         if (c1 == std::string::npos || c2 == std::string::npos) continue;
         const std::string name = item.substr(c1 + 1, c2 - c1 - 1);
         for (const auto& n : names)
-            if (name == n.name) v.push_back({atoll(item.c_str()), atoll(item.c_str() + c2 + 1), n.bit});
+            if (name == n.name) v.push_back({atoll(item.c_str()), atoll(item.c_str() + c2 + 1), n.bit, 0, 0});
+        for (const auto& n : sticks)
+            if (name == n.name) v.push_back({atoll(item.c_str()), atoll(item.c_str() + c2 + 1), 0, n.lx, n.ly});
     }
     return v;
 }
 
-uint16_t ScriptedButtons() {
+uint16_t ScriptedButtons(int16_t* lx, int16_t* ly) {
     static const std::vector<Scripted> script = LoadScript();
     if (script.empty()) return 0;
     const int64_t frame = int64_t(gpu::renderer::FrameCounter());
     uint16_t b = 0;
     for (const auto& s : script)
-        if (frame >= s.at && frame < s.at + s.hold) b |= s.button;
+        if (frame >= s.at && frame < s.at + s.hold) { b |= s.button; if (s.lx) *lx = s.lx; if (s.ly) *ly = s.ly; }
     return b;
 }
 
@@ -111,7 +114,7 @@ Pad Read() {  // g_mutex held
     }
     for (const auto& k : kKeyButtons)
         if (g_keys[k.key]) p.buttons |= k.button;
-    p.buttons |= ScriptedButtons();
+    p.buttons |= ScriptedButtons(&p.lx, &p.ly);
     if (g_keys[SDL_SCANCODE_A]) p.lx = -32767;
     if (g_keys[SDL_SCANCODE_D]) p.lx = 32767;
     if (g_keys[SDL_SCANCODE_W]) p.ly = 32767;

@@ -42,7 +42,14 @@ extern bool g_log;
 
 // Runs a guest function on a fresh thread context with its own stack and TLS block; returns r3.
 void SignalEventHandle(uint32_t handle);
-uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0, uint32_t cpu = 0);
+// Runs a guest function on the calling host thread. `cpu` is the processor number the thread reports (PCR+0x10C); the default
+// keeps the thread's current one (0 for a thread that never had one).
+constexpr uint32_t kKeepCpu = ~0u;
+uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0, uint32_t cpu = kKeepCpu);
+// Moves the calling host thread to a processor number (KeSetAffinityThread on itself).
+void SetCurrentCpu(uint32_t cpu);
+// The byte holding the calling thread's processor number; another thread may write it to move this one (KeSetAffinityThread).
+uint8_t* ThreadCpuByte();
 // Recompiled function at a guest address, or nullptr.
 PPCFunc* FunctionAt(uint32_t guest);
 

@@ -130,6 +130,18 @@ static inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
 static void OpenCommon(PPCContext& ctx, uint32_t disposition, uint32_t options) {
     const std::string guest = ObjectName(ctx.r5.u32);
     Resolved r = Resolve(guest);
+    // The game asks for the US voice and sound-bank names (snd\US_*.se3, US_StrConfig.stp) while its language setting is
+    // unresolved; a disc that only has the plain names (the Japan one) serves them instead.
+    if (!r.exists) {
+        const std::string low = Lower(guest);
+        const size_t at = low.find("\\snd\\us_");
+        if (at != std::string::npos) {
+            std::string plain = guest;
+            plain.erase(at + 5, 3);
+            const Resolved alt = Resolve(plain);
+            if (alt.exists) r = alt;
+        }
+    }
     // Movies need the XMV player and XMA decoder (not implemented): report them missing so the game skips them.
     // TOV_PLAY_MOVIES=1 opens them anyway.
     static const bool play_movies = getenv("TOV_PLAY_MOVIES") != nullptr;
