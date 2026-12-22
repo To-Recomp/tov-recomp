@@ -24,7 +24,6 @@ PPC_FUNC(__imp__XamUserCheckPrivilege) { if (ctx.r5.u32) Store32(ctx.r5.u32, 1);
 PPC_FUNC(__imp__XamUserAreUsersFriends) { if (ctx.r5.u32) Store32(ctx.r5.u32, 0); Ret(ctx, 0); }
 PPC_FUNC(__imp__XamUserCreateStatsEnumerator) { Ret(ctx, kErrorNoSuchUser); }
 PPC_FUNC(__imp__XamUserCreateAchievementEnumerator) { Ret(ctx, kErrorNoSuchUser); }
-PPC_FUNC(__imp__XamInputGetKeystrokeEx) { Ret(ctx, kErrorEmpty); }
 
 // ---- content (saves, DLC): no storage device
 PPC_FUNC(__imp__XamContentCreateEx) { Ret(ctx, kErrorDeviceNotConnected); }

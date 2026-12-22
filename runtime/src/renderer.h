@@ -20,5 +20,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
 void Resolve();
 // The game presented a frame: front buffer description from the swap packet, and the fetch constant it describes.
 void Swap(uint32_t front_phys, uint32_t width, uint32_t height);
+// Number of frames presented so far.
+uint64_t FrameCounter();
 
 }  // namespace tov::gpu::renderer

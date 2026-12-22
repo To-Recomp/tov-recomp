@@ -3,6 +3,7 @@
 // destination memory address, and textures fetched from that address sample the host image. Swap presents the resolved
 // front buffer. State mapping follows Xenia's draw_util / pipeline cache (BSD 3-clause). GPL v3, see ../../LICENSE.
 #include "renderer.h"
+#include "input.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -494,7 +495,7 @@ bool Init() {
     if (g_ready) return true;
     if (g_init_failed) return false;
     g_init_failed = true;  // cleared on success
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "[tov] SDL_Init: %s\n", SDL_GetError());
         return false;
     }
@@ -1584,6 +1585,8 @@ void Resolve() {
     }
 }
 
+uint64_t FrameCounter() { return g_frame_counter; }
+
 void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     if (!Init()) return;
     BeginFrame();
@@ -1591,8 +1594,10 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     Frame& f = g_frames[g_frame];
     // Pump window events; closing the window ends the process.
     SDL_Event ev;
-    while (SDL_PollEvent(&ev))
+    while (SDL_PollEvent(&ev)) {
+        input::OnEvent(ev);
         if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) _exit(0);
+    }
 
     auto it = g_resolved.find(front_phys & 0x1FFFFFFF);
     if (it == g_resolved.end()) it = g_resolved.find(g_last_resolved);

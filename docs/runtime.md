@@ -53,7 +53,13 @@ resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
 `TOV_GPU_DUMP_RESOLVED=<dir>` (with a screenshot: every resolved surface and render target of that frame), `TOV_GPU_IBLOG=1`,
 `TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `TOV_PLAY_MOVIES=1` (open `movie\*.dat`; they are
 reported missing by default because the XMV player and the XMA decoder do not exist yet), `-DTOV_TRACE_FILE=<list>` at build
-time for guest function tracing (`src/trace.cpp`).
+time for guest function tracing (`src/trace.cpp`), `TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>]` (keep only those draws of a frame,
+and of the following frames with `+<step>` more each, to find the draw that makes an image wrong),
+`TOV_INPUT_SCRIPT=<frame>:<button>:<frames>,...` (presses buttons at presented-frame numbers; `a b x y start back up down left right lb rb`;
+for automated tests, say so in a report when a state was reached this way).
+
+Controller: the first SDL gamepad is port 0 (standard layout, south = A). Without a gamepad the keyboard is the controller:
+arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
 
 Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
 gamma, cube-map face conversion approximated, glslang is run as a subprocess.

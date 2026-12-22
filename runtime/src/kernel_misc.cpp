@@ -125,9 +125,6 @@ PPC_FUNC(__imp__NetDll_WSAStartup) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XamNotifyCreateListener) { Ret(ctx, 0x7000); }
 PPC_FUNC(__imp__XNotifyGetNext) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XamUserGetSigninState) { Ret(ctx, 0); }  // not signed in
-PPC_FUNC(__imp__XamInputGetState) { Ret(ctx, 0x48F); }   // ERROR_DEVICE_NOT_CONNECTED
-PPC_FUNC(__imp__XamInputGetCapabilities) { Ret(ctx, 0x48F); }
-PPC_FUNC(__imp__XamInputSetState) { Ret(ctx, 0x48F); }
 PPC_FUNC(__imp__XamTaskShouldExit) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetModuleHandle) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetProcedureAddress) { Ret(ctx, 1); }  // STATUS: not found
