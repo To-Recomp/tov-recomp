@@ -1054,7 +1054,8 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
     if (tex.checked_frame != g_frame_counter || !tex.image.valid()) {
         const uint64_t h = HashGuest(GpuAddr(phys), bytes);
         tex.checked_frame = g_frame_counter;
-        if (!tex.image.valid() || h != tex.hash) {
+        const bool force_dump = getenv("TOV_GPU_DUMP_TEX") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2;
+        if (!tex.image.valid() || h != tex.hash || force_dump) {
             DecodedTexture d;
             if (getenv("TOV_GPU_TRACE"))
                 fprintf(stderr, "[tex] fc %u addr %08x fmt %u dim %u %ux%u pitch %u tiled %u endian %u swizzle %03x bytes %u\n", fc, phys, unsigned(f.format), unsigned(f.dimension),
@@ -1084,6 +1085,27 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             vkCmdCopyBufferToImage(Cmd(), g_frames[g_frame].ring.buffer, tex.image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
             Barrier(tex.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             tex.hash = h;
+            // TOV_GPU_DUMP_TEX=<dir>: decoded 8-bit RGBA textures of the traced frame as <addr>.ppm (colour) and <addr>_a.pgm (alpha).
+            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2 && !volume && layers == 1 &&
+                                                                (d.format == VK_FORMAT_R8G8B8A8_UNORM || d.format == VK_FORMAT_B8G8R8A8_UNORM)) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%08x_%ux%u.ppm", dump, phys, d.width, d.height);
+                if (FILE* fp = fopen(path, "wb")) {
+                    fprintf(fp, "P6\n%u %u\n255\n", d.width, d.height);
+                    const bool bgra = d.format == VK_FORMAT_B8G8R8A8_UNORM;
+                    for (size_t i = 0; i + 3 < d.data.size() && i / 4 < size_t(d.width) * d.height; i += 4) {
+                        const uint8_t px[3] = {d.data[i + (bgra ? 2 : 0)], d.data[i + 1], d.data[i + (bgra ? 0 : 2)]};
+                        fwrite(px, 1, 3, fp);
+                    }
+                    fclose(fp);
+                }
+                snprintf(path, sizeof(path), "%s/%08x_%ux%u_a.pgm", dump, phys, d.width, d.height);
+                if (FILE* fp = fopen(path, "wb")) {
+                    fprintf(fp, "P5\n%u %u\n255\n", d.width, d.height);
+                    for (size_t i = 3; i < d.data.size() && i / 4 < size_t(d.width) * d.height; i += 4) fputc(d.data[i], fp);
+                    fclose(fp);
+                }
+            }
             if (getenv("TOV_GPU_TRACE")) {
                 fprintf(stderr, "[tex data] first texels:");
                 for (size_t i = 0; i < 16 && i < d.data.size(); ++i) fprintf(stderr, " %02x", d.data[i]);
@@ -1163,6 +1185,12 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
             bool seen = false;
             for (const auto& b : bound) seen = seen || b.first == binding;
             if (!seen) bound.push_back({binding, TextureFor(s.fetch_constant, s.dimension)});
+            if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 1) {
+                xenos::xe_gpu_texture_fetch_t tf;
+                memcpy(&tf, &g_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + s.fetch_constant * 6], sizeof(tf));
+                fprintf(stderr, "[drawtex #%u] fc %u addr %08x fmt %u %ux%u endian %u swz %03x\n", draw_no, s.fetch_constant, (tf.base_address << 12) & 0x1FFFFFFF, unsigned(tf.format),
+                        tf.size_2d.width + 1, tf.size_2d.height + 1, unsigned(tf.endianness), tf.swizzle);
+            }
         }
     TargetSet targets = CurrentTargets(written);
     EnsureRendering(targets);

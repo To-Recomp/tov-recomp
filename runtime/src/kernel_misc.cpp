@@ -124,7 +124,6 @@ PPC_FUNC(__imp__XamGetSystemVersion) { Ret(ctx, 0); }
 PPC_FUNC(__imp__NetDll_WSAStartup) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XamNotifyCreateListener) { Ret(ctx, 0x7000); }
 PPC_FUNC(__imp__XNotifyGetNext) { Ret(ctx, 0); }
-PPC_FUNC(__imp__XamUserGetSigninState) { Ret(ctx, 0); }  // not signed in
 PPC_FUNC(__imp__XamTaskShouldExit) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetModuleHandle) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetProcedureAddress) { Ret(ctx, 1); }  // STATUS: not found

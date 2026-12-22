@@ -17,9 +17,30 @@ static inline void Ret(PPCContext& ctx, uint32_t v) { ctx.r3.u64 = v; }
 constexpr uint32_t kErrorNoSuchUser = 0x525, kErrorDeviceNotConnected = 0x48F, kErrorNotFound = 0x490,
                    kErrorEmpty = 0x10D2, kErrorNoMoreFiles = 0x12;
 
-// ---- users: nobody is signed in
-PPC_FUNC(__imp__XamUserGetSigninInfo) { Ret(ctx, kErrorNoSuchUser); }
-PPC_FUNC(__imp__XamUserGetXUID) { Ret(ctx, kErrorNoSuchUser); }
+// ---- users: one local profile, signed in on port 0 (what saving needs; no Live)
+constexpr uint64_t kLocalXuid = 0xE000000000000001ull;  // offline XUIDs carry the 0xE0 prefix
+constexpr uint32_t kSignedInLocally = 1;
+bool LocalUser(uint32_t index) { return index == 0 || index == 0xFE || index == 0xFF; }
+
+PPC_FUNC(__imp__XamUserGetSigninState) { Ret(ctx, LocalUser(ctx.r3.u32) ? kSignedInLocally : 0); }
+
+// XamUserGetSigninInfo(user, flags, X_USER_SIGNIN_INFO*): xuid (8), flags (4), signin state (4), name (16).
+PPC_FUNC(__imp__XamUserGetSigninInfo) {
+    if (!LocalUser(ctx.r3.u32)) { Ret(ctx, kErrorNoSuchUser); return; }
+    if (ctx.r5.u32) {
+        memset(Ptr<uint8_t>(ctx.r5.u32), 0, 32);
+        Store64(ctx.r5.u32, kLocalXuid);
+        Store32(ctx.r5.u32 + 12, kSignedInLocally);
+        memcpy(Ptr<char>(ctx.r5.u32 + 16), "Player", 7);
+    }
+    Ret(ctx, 0);
+}
+// XamUserGetXUID(user, type, uint64_t*)
+PPC_FUNC(__imp__XamUserGetXUID) {
+    if (!LocalUser(ctx.r3.u32)) { Ret(ctx, kErrorNoSuchUser); return; }
+    if (ctx.r5.u32) Store64(ctx.r5.u32, kLocalXuid);
+    Ret(ctx, 0);
+}
 PPC_FUNC(__imp__XamUserCheckPrivilege) { if (ctx.r5.u32) Store32(ctx.r5.u32, 1); Ret(ctx, 0); }
 PPC_FUNC(__imp__XamUserAreUsersFriends) { if (ctx.r5.u32) Store32(ctx.r5.u32, 0); Ret(ctx, 0); }
 PPC_FUNC(__imp__XamUserCreateStatsEnumerator) { Ret(ctx, kErrorNoSuchUser); }

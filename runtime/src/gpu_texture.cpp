@@ -96,7 +96,7 @@ bool DecodeTexture(const xenos::xe_gpu_texture_fetch_t& f, DecodedTexture& out) 
     Geometry g;
     if (!Describe(f, g)) return false;
     // Cube maps store their six faces back to back, 3D textures as macro-tiled volumes; both are decoded as 2D slices
-    // here (volumes are approximated slice by slice, which is exact for linear layouts only).
+    // here (tiled volumes use the 3D macro-tiling).
     out.format = g.fi.vk;
     out.width = g.width;
     out.height = g.height;
@@ -112,13 +112,16 @@ bool DecodeTexture(const xenos::xe_gpu_texture_fetch_t& f, DecodedTexture& out) 
     out.data.assign(size_t(slice_out) * g.depth, 0);
     const uint32_t base = GpuAddr(f.base_address << 12);
     const auto endian = f.endianness;
+    // 3D textures are macro-tiled over their depth too; everything else is a stack of 2D slices.
+    const bool tiled3d = g.volume && g.tiled;
     for (uint32_t z = 0; z < g.depth; ++z) {
-        const uint8_t* src = Ptr<uint8_t>(base) + size_t(z) * slice_storage;
+        const uint8_t* src = Ptr<uint8_t>(base) + (tiled3d ? 0 : size_t(z) * slice_storage);
         uint8_t* dst = out.data.data() + size_t(z) * slice_out;
         for (uint32_t y = 0; y < g.hb; ++y) {
             for (uint32_t x = 0; x < g.wb; ++x) {
-                const uint32_t off = g.tiled ? uint32_t(texture_address::Tiled2D(int32_t(x), int32_t(y), g.pitch_blocks, bpb_log2))
-                                             : (y * g.pitch_blocks + x) * g.fi.bytes;
+                const uint32_t off = tiled3d ? uint32_t(texture_address::Tiled3D(int32_t(x), int32_t(y), int32_t(z), g.pitch_blocks, g.height_blocks_aligned, bpb_log2))
+                                     : g.tiled ? uint32_t(texture_address::Tiled2D(int32_t(x), int32_t(y), g.pitch_blocks, bpb_log2))
+                                               : (y * g.pitch_blocks + x) * g.fi.bytes;
                 uint8_t* d = dst + (size_t(y) * g.wb + x) * g.fi.bytes;
                 memcpy(d, src + off, g.fi.bytes);
             }
