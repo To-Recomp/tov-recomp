@@ -158,6 +158,8 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             const uint32_t ptr = s.Read();
             const uint32_t len = s.Read() & 0xFFFFF;
             if (getenv("TOV_GPU_IBLOG")) Log("IB 0x%08x len %u\n", ptr, len);
+            static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
+            if (fencelog && s.ring) fprintf(stderr, "[gpu] IB 0x%08x len %u rptr %u\n", ptr, len, s.pos);
             Stream ib{GpuAddr(ptr), 0, false, 0, len};
             ExecuteStream(ib);
         } break;
@@ -215,6 +217,8 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             WriteRegister(XE_GPU_REG_VGT_EVENT_INITIATOR, initiator & 0x3F);
             static const bool pktlog = getenv("TOV_GPU_PKTLOG") != nullptr;
             if (pktlog) Log("EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%x\n", initiator, address, value);
+            static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
+            if (fencelog) fprintf(stderr, "[gpu] EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%08x\n", initiator, address, value);
             GpuStore(address, (initiator >> 31) & 1 ? uint32_t(g_swaps.load()) : value);
         } break;
         case xenos::PM4_EVENT_WRITE_EXT: {
@@ -381,6 +385,8 @@ void Run() {
             std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
         }
+        static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
+        if (fencelog) fprintf(stderr, "[gpu] CP kick rptr %u -> wptr %u\n", g_rptr, wptr);
         Stream s{g_ring, g_ring_dwords, true, g_rptr, wptr};
         ExecuteStream(s);
         g_rptr = wptr;

@@ -61,6 +61,8 @@ for automated tests, say so in a report when a state was reached this way).
 
 `tools/input_script.py` builds that value (single presses, mashing a button over a frame range, left-stick directions `lup ldown lleft lright`).
 
+`TOV_GPU_FENCELOG=1` prints the ring pointer moves, indirect buffers and fence writes of the command processor (`[gpu]` lines on stderr), to see what the CPU waits for when the game spins in its GPU-hang watchdog (`sub_820B4A60`).
+
 Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
 holds up, `: > f` releases), and `TOV_SCREENSHOT_REQUEST=<file>` (with `TOV_SCREENSHOT=<name with %u>`) captures the next frame whenever that file is created
 (`touch` it; the game deletes it). Scripted frame-based input is not reproducible past the first events (their length varies by thousands of frames); a mashed A
@@ -79,3 +81,13 @@ arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q
 
 Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
 gamma, cube-map face conversion approximated, glslang is run as a subprocess.
+
+## Field facts found with `tools/guest_mem.py` (x360-jp, observed on two runs)
+
+- The player's world position is three big-endian floats at guest `0x1030F420` (copies at `0x103118D0`, `0x10313D80`); units are about 1/100 of a metre in the Royal
+  Quarter (running speed ~300 per second). Other word triples in the same range are particle effects: find a triple again with `snap` twice while idle and
+  twice after a move (`floats`/`track` or a small script) when the address does not move with the character.
+- Balloons (NPC chats, Yuri's own lines such as "I have to hurry and find the blastia core.") freeze the player until A is pressed; they never time out.
+  A script that mashes A in the field keeps starting NPC talks, so it looks like the character is stuck.
+- The Royal Quarter avenue north of the castle gate is a narrow arc; at about (-16920, -7736, -39412) both north and east are blocked while the avenue
+  continues on screen: the trigger that should start the next scene (walkthrough: approach the mansion) has not fired there.
