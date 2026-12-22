@@ -42,14 +42,18 @@ The command processor (`runtime/src/gpu.cpp`) executes the PM4 stream the title 
 loads, fences, CP interrupts (delivered on the CPU number the packet names), resolves and swaps. Shaders are parsed by
 Xenia's microcode layer (`runtime/third_party/xenia`, BSD 3-clause) and translated to GLSL by `gpu_shader.cpp`;
 `renderer.cpp` compiles them with `glslangValidator` (cached under `$XDG_CACHE_HOME/tov-recomp/shaders`), renders into
-host images keyed by their EDRAM base (no EDRAM emulation) and presents the resolved front buffer through SDL3 + Vulkan.
+host images keyed by their EDRAM base and sample pitch (MSAA surfaces are supersampled, so a 4x draw and a 1x resolve of the
+same EDRAM area meet in one image; no real EDRAM emulation) and presents the resolved front buffer through SDL3 + Vulkan.
 
 Build needs the Vulkan headers and loader, SDL3 and `glslangValidator` on the build and run machine.
 
 Debug switches (environment): `TOV_LOG=1` (log), `TOV_GPU_DUMP=<dir>` (translated shaders), `TOV_GPU_TRACE=1` (draws,
 resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
-`TOV_SCREENSHOT=<file.ppm> TOV_SCREENSHOT_FRAME=<n>` (front buffer of frame n as PPM), `-DTOV_TRACE_FILE=<list>` at build
+`TOV_SCREENSHOT=<file.ppm> TOV_SCREENSHOT_FRAME=<n>` (front buffer of frame n as PPM; `%u` in the name and `TOV_SCREENSHOT_EVERY=<n>` repeat it),
+`TOV_GPU_DUMP_RESOLVED=<dir>` (with a screenshot: every resolved surface and render target of that frame), `TOV_GPU_IBLOG=1`,
+`TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `TOV_PLAY_MOVIES=1` (open `movie\*.dat`; they are
+reported missing by default because the XMV player and the XMA decoder do not exist yet), `-DTOV_TRACE_FILE=<list>` at build
 time for guest function tracing (`src/trace.cpp`).
 
-Known gaps: no mip levels, no MSAA/EDRAM aliasing, no depth resolves, no memexport, vertex textures, gamma, cube-map
-face conversion approximated, glslang is run as a subprocess.
+Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
+gamma, cube-map face conversion approximated, glslang is run as a subprocess.

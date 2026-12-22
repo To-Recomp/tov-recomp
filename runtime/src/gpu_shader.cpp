@@ -333,7 +333,7 @@ protected:
             }
             if (dim == 3 && instr.attributes.use_register_lod) uv = uv;
             std::string sample;
-            if (instr.attributes.use_register_lod || !instr.attributes.use_computed_lod)
+            if (is_vertex_shader() || instr.attributes.use_register_lod || !instr.attributes.use_computed_lod)
                 sample = Fmt("textureLod(%s, %s, %s)", name.c_str(), uv.c_str(),
                              instr.attributes.use_register_lod ? "tfetch_lod" : Fmt("%.9g", instr.attributes.lod_bias).c_str());
             else if (instr.attributes.lod_bias != 0.0f)
@@ -636,17 +636,17 @@ private:
             s += "vec4 vi[16];\n";
             s += "layout(location = 0) out vec4 oc[4];\n";
             s += "vec4 o_c[4];\nfloat o_depth = 0.0;\n";
-            for (const auto& sm : samplers) {
-                const char* type = sm.dimension == 2 ? "sampler3D" : (sm.dimension == 3 ? "sampler2DArray" : "sampler2D");
-                const char* base = sm.dimension == 2 ? "tex3d" : (sm.dimension == 3 ? "texcube" : "tex2d");
-                const uint32_t binding = (sm.dimension == 2 ? kSamplerBinding3D : (sm.dimension == 3 ? kSamplerBindingCube : kSamplerBinding2D)) + sm.fetch_constant;
-                s += Fmt("layout(set = 1, binding = %u) uniform %s %s_%u;\n", binding, type, base, sm.fetch_constant);
-            }
+        }
+        for (const auto& sm : samplers) {
+            const char* type = sm.dimension == 2 ? "sampler3D" : (sm.dimension == 3 ? "sampler2DArray" : "sampler2D");
+            const char* base = sm.dimension == 2 ? "tex3d" : (sm.dimension == 3 ? "texcube" : "tex2d");
+            const uint32_t binding = (sm.dimension == 2 ? kSamplerBinding3D : (sm.dimension == 3 ? kSamplerBindingCube : kSamplerBinding2D)) + sm.fetch_constant;
+            s += Fmt("layout(set = 1, binding = %u) uniform %s %s_%u;\n", binding, type, base, sm.fetch_constant);
         }
         if (vs) s += "int xe_dummy_vs;\n";
         s += "void xe_main() {\n";
-        if (!vs) s += "  float tfetch_lod = 0.0;\n";
-        else s += "  uint vf_fc = 0u; uint vf_addr = 0u;\n";
+        s += "  float tfetch_lod = 0.0;\n";
+        if (vs) s += "  uint vf_fc = 0u; uint vf_addr = 0u;\n";
         std::string body = body_;
         // KILL placeholder.
         const std::string kill = vs ? "" : "discard;";

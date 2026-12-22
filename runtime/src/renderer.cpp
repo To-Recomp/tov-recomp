@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -55,6 +56,7 @@ struct Image {
     uint32_t width = 0, height = 0, layers = 1;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    bool written = false;  // render targets: drawn or cleared since creation
     bool valid() const { return image != VK_NULL_HANDLE; }
 };
 
@@ -86,7 +88,7 @@ struct Texture {
 
 struct PipelineKey {
     uint64_t vs, ps;
-    uint32_t topology, cull, front_cw, rect_list;
+    uint32_t topology, cull, front_cw, rect_list, restart;
     uint32_t depth_test, depth_write, depth_func, stencil_enable, stencil_front[4], stencil_back[4];
     uint32_t color_formats[4], depth_format;
     uint32_t blend[4][8];
@@ -97,6 +99,12 @@ struct RtKey {
     uint32_t base, pitch, format, msaa;
     bool operator<(const RtKey& o) const { return std::tie(base, pitch, format, msaa) < std::tie(o.base, o.pitch, o.format, o.msaa); }
 };
+
+// MSAA surfaces are kept as images of their *samples* (2x: twice the rows, 4x: twice the rows and columns). That is also how
+// the EDRAM stores them, so a draw at 4x with pitch 640 and a resolve at 1x with pitch 1280 meet in the same image, as the game expects.
+struct SampleScale { uint32_t x, y; };
+inline SampleScale MsaaScale(uint32_t msaa) { return {msaa == 2 ? 2u : 1u, msaa >= 1 ? 2u : 1u}; }
+inline RtKey MakeKey(uint32_t base, uint32_t pitch_px, uint32_t format, uint32_t msaa) { return {base, pitch_px * MsaaScale(msaa).x, format, 0}; }
 
 // ---- state ----------------------------------------------------------------------------------------------------------
 SDL_Window* g_window = nullptr;
@@ -133,6 +141,7 @@ bool g_init_failed = false;
 std::unordered_map<uint64_t, VkShaderModule> g_vs_modules, g_ps_modules;
 std::unordered_map<std::string, VkPipeline> g_pipelines;
 std::map<RtKey, Image> g_color_rts, g_depth_rts;
+std::map<uint32_t, RtKey> g_edram_owner;  // EDRAM tile base -> layout of the last draw or clear there
 std::map<uint32_t, Image> g_resolved;      // by destination physical base address
 uint32_t g_last_resolved = 0;
 std::unordered_map<std::string, Texture> g_textures;
@@ -396,22 +405,23 @@ std::string RectGeometryShader() {
         return r;
     };
     (void)emit;
-    // Vertices 0, 1, 2 are top-left, top-right, bottom-left; the fourth is v1 + v2 - v0.
+    // Vertices 0, 1, 2 are three consecutive corners (top-left, top-right, bottom-right); the fourth is v0 + v2 - v1.
     auto vert = [&](const std::string& pos, int kind) {
         std::string r = "  gl_Position = " + pos + ";\n";
         for (int i = 0; i < 16; ++i) {
             std::string n = std::to_string(i);
             std::string e;
             if (kind < 3) e = "vo" + n + "[" + std::to_string(kind) + "]";
-            else e = "vo" + n + "[1] + vo" + n + "[2] - vo" + n + "[0]";
+            else e = "vo" + n + "[0] + vo" + n + "[2] - vo" + n + "[1]";
             r += "  go" + n + " = " + e + ";\n";
         }
         return r + "  EmitVertex();\n";
     };
+    // Strip order v0, v3, v1, v2 walks the corners as a Z.
     s += vert("gl_in[0].gl_Position", 0);
+    s += vert("gl_in[0].gl_Position + gl_in[2].gl_Position - gl_in[1].gl_Position", 3);
     s += vert("gl_in[1].gl_Position", 1);
     s += vert("gl_in[2].gl_Position", 2);
-    s += vert("gl_in[1].gl_Position + gl_in[2].gl_Position - gl_in[0].gl_Position", 3);
     s += "  EndPrimitive();\n}\n";
     return s;
 }
@@ -583,7 +593,7 @@ bool Init() {
     l0.pBindings = b0;
     VK_CHECK(vkCreateDescriptorSetLayout(g_dev, &l0, nullptr, &g_set0_layout));
     std::vector<VkDescriptorSetLayoutBinding> b1(96);
-    for (uint32_t i = 0; i < 96; ++i) b1[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    for (uint32_t i = 0; i < 96; ++i) b1[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo l1{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     l1.bindingCount = 96;
     l1.pBindings = b1.data();
@@ -614,7 +624,7 @@ bool Init() {
         f.ring = CreateBuffer(kRingSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                               true);
-        VkDescriptorPoolSize sp{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSets * 8};
+        VkDescriptorPoolSize sp{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSets * 96};  // every set of the texture layout holds 96 bindings
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.maxSets = kMaxSets;
         dpi.poolSizeCount = 1;
@@ -762,7 +772,9 @@ struct TargetSet {
     Image* color[4] = {};
     RtKey color_key[4]{};
     Image* depth = nullptr;
-    uint32_t w = 0, h = 0;
+    uint32_t w = 0, h = 0;          // in samples
+    uint32_t px_w = 0, px_h = 0;    // in pixels (what the viewport and scissor registers use)
+    uint32_t sx = 1, sy = 1;        // samples per pixel
     VkFormat color_formats[4] = {};
 };
 
@@ -770,14 +782,27 @@ TargetSet CurrentTargets(uint32_t color_mask_bits /* which RTs the pixel shader 
     TargetSet t;
     const auto surf = Reg<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
     const uint32_t pitch = std::max<uint32_t>(surf.surface_pitch, 8);
-    const uint32_t height = TargetHeight();
-    t.w = pitch;
+    const uint32_t msaa = uint32_t(surf.msaa_samples);
+    const SampleScale sc = MsaaScale(msaa);
+    const uint32_t height = TargetHeight() * sc.y;
+    t.px_w = pitch;
+    t.px_h = TargetHeight();
+    t.sx = sc.x;
+    t.sy = sc.y;
+    t.w = pitch * sc.x;
     t.h = height;
     for (uint32_t i = 0; i < 4; ++i) {
         if (!(color_mask_bits & (1u << i))) continue;
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[i]);
-        RtKey key{uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples)};
+        const RtKey key = MakeKey(uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), msaa);
         Image& img = ColorRt(key, height);
+        img.written = true;
+        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+            auto o = g_edram_owner.find(key.base);
+            if (o == g_edram_owner.end() || o->second.pitch != key.pitch)
+                fprintf(stderr, "[tov] edram owner of base %u: sample pitch %u (draw, rt %u, mask %x)\n", key.base, key.pitch, i, color_mask_bits);
+        }
+        g_edram_owner[key.base] = key;
         t.color[i] = &img;
         t.color_key[i] = key;
         t.color_formats[i] = img.format;
@@ -785,7 +810,7 @@ TargetSet CurrentTargets(uint32_t color_mask_bits /* which RTs the pixel shader 
     const auto dc = Reg<reg::RB_DEPTHCONTROL>(XE_GPU_REG_RB_DEPTHCONTROL);
     if (dc.z_enable || dc.stencil_enable) {
         const auto di = Reg<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
-        RtKey key{uint32_t(di.depth_base | (di.depth_base_bit_11 << 11)), pitch, uint32_t(di.depth_format), uint32_t(surf.msaa_samples)};
+        const RtKey key = MakeKey(uint32_t(di.depth_base | (di.depth_base_bit_11 << 11)), pitch, uint32_t(di.depth_format), msaa);
         t.depth = &DepthRt(key, height);
     }
     for (Image* c : t.color)
@@ -853,6 +878,7 @@ VkPipeline PipelineFor(const PipelineKey& key, const TranslatedShader* vs, const
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VkPrimitiveTopology(key.topology);
+    ia.primitiveRestartEnable = key.restart;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -1065,7 +1091,7 @@ void ClearAliasedTargets(bool is_fill, const TargetSet& t) {
     const RtKey& k = t.color_key[0];
     std::vector<Image*> victims;
     for (auto& [other, img] : g_color_rts)
-        if (other.base == k.base && &img != t.color[0] && (other.pitch != k.pitch || other.format != k.format || other.msaa != k.msaa)) victims.push_back(&img);
+        if (other.base == k.base && &img != t.color[0] && (other.pitch != k.pitch || other.format != k.format)) victims.push_back(&img);
     if (victims.empty()) return;
     EndRendering();
     Image& src = *t.color[0];
@@ -1098,9 +1124,13 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     if (!written) written = 1;
     // Textures first: uploading ends any active rendering pass.
     std::vector<std::pair<uint32_t, Bound>> bound;
-    for (const auto& s : ps->samplers) bound.push_back({s.dimension == 2 ? kSamplerBinding3D + s.fetch_constant
-                                                                           : (s.dimension == 3 ? kSamplerBindingCube + s.fetch_constant : s.fetch_constant),
-                                                          TextureFor(s.fetch_constant, s.dimension)});
+    for (const TranslatedShader* sh : {vs, ps})  // vertex shaders fetch textures too (displacement, skinning data)
+        for (const auto& s : sh->samplers) {
+            const uint32_t binding = s.dimension == 2 ? kSamplerBinding3D + s.fetch_constant : (s.dimension == 3 ? kSamplerBindingCube + s.fetch_constant : s.fetch_constant);
+            bool seen = false;
+            for (const auto& b : bound) seen = seen || b.first == binding;
+            if (!seen) bound.push_back({binding, TextureFor(s.fetch_constant, s.dimension)});
+        }
     TargetSet targets = CurrentTargets(written);
     EnsureRendering(targets);
 
@@ -1110,6 +1140,9 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     key.ps = ps->hash;
     key.topology = uint32_t(topology);
     key.rect_list = rect;
+    // Strips and fans end with the reset index (0xFFFF / 0xFFFFFFFF) when the title asks for it; Vulkan's fixed restart value matches.
+    key.restart = Reg<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL).multi_prim_ib_ena &&
+                  (topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN || topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
     const auto mode = Reg<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL);
     key.cull = (mode.cull_front ? VK_CULL_MODE_FRONT_BIT : 0) | (mode.cull_back ? VK_CULL_MODE_BACK_BIT : 0);
     if (rect) key.cull = 0;
@@ -1155,7 +1188,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     const float xs = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_XSCALE]), xo = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_XOFFSET]);
     const float ys = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_YSCALE]), yo = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_YOFFSET]);
     const float zs = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_ZSCALE]), zo = F32(g_regs[XE_GPU_REG_PA_CL_VPORT_ZOFFSET]);
-    VkViewport vp{0, 0, float(targets.w), float(targets.h), 0.0f, 1.0f};
+    VkViewport vp{0, 0, float(targets.px_w), float(targets.px_h), 0.0f, 1.0f};
     float ndc_scale[3] = {1, 1, 1}, ndc_off[3] = {0, 0, 0};
     if (vte.vport_x_scale_ena && vte.vport_y_scale_ena) {
         const float ax = std::fabs(xs), ay = std::fabs(ys);
@@ -1164,9 +1197,16 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         if (ys < 0) { vp.y = yo + ay; vp.height = -2 * ay; }
         else { vp.y = yo - ay; vp.height = 2 * ay; }
     } else {
-        ndc_scale[0] = 2.0f / targets.w;
-        ndc_scale[1] = 2.0f / targets.h;
+        ndc_scale[0] = 2.0f / targets.px_w;
+        ndc_scale[1] = 2.0f / targets.px_h;
         ndc_off[0] = ndc_off[1] = -1.0f;
+    }
+    if (mode.vtx_window_offset_enable) {  // predicated tiling: the window offset turns screen coordinates into tile-local ones
+        const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
+        vp.x += wo.window_x_offset;
+        vp.y += wo.window_y_offset;
+        ndc_off[0] += 2.0f * wo.window_x_offset / targets.px_w;
+        ndc_off[1] += 2.0f * wo.window_y_offset / targets.px_h;
     }
     if (vte.vport_z_scale_ena) {
         vp.minDepth = std::clamp(zo, 0.0f, 1.0f);
@@ -1180,11 +1220,12 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
         sx0 += wo.window_x_offset; sx1 += wo.window_x_offset; sy0 += wo.window_y_offset; sy1 += wo.window_y_offset;
     }
-    sx0 = std::clamp<int32_t>(sx0, 0, targets.w);
-    sy0 = std::clamp<int32_t>(sy0, 0, targets.h);
-    sx1 = std::clamp<int32_t>(sx1, sx0, targets.w);
-    sy1 = std::clamp<int32_t>(sy1, sy0, targets.h);
-    scissor = {{sx0, sy0}, {uint32_t(sx1 - sx0), uint32_t(sy1 - sy0)}};
+    sx0 = std::clamp<int32_t>(sx0, 0, targets.px_w);
+    sy0 = std::clamp<int32_t>(sy0, 0, targets.px_h);
+    sx1 = std::clamp<int32_t>(sx1, sx0, targets.px_w);
+    sy1 = std::clamp<int32_t>(sy1, sy0, targets.px_h);
+    scissor = {{int32_t(sx0 * targets.sx), int32_t(sy0 * targets.sy)}, {uint32_t((sx1 - sx0) * targets.sx), uint32_t((sy1 - sy0) * targets.sy)}};
+    vp.x *= targets.sx; vp.width *= targets.sx; vp.y *= targets.sy; vp.height *= targets.sy;
 
     // Constants.
     VkDeviceSize ubo_off;
@@ -1250,6 +1291,11 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         } else {
             for (uint32_t i = 0; i < num_indices; ++i) src[i] = i;
         }
+        if (key.restart && index) {  // Vulkan restarts a 32-bit strip on 0xFFFFFFFF only
+            const uint32_t reset = g_regs[XE_GPU_REG_VGT_MULTI_PRIM_IB_RESET_INDX] & (index->is_32bit ? 0xFFFFFFFFu : 0xFFFFu);
+            for (auto& v : src)
+                if (v == reset) v = 0xFFFFFFFFu;
+        }
         std::vector<uint32_t> out;
         if (quad) {
             for (uint32_t q = 0; q + 3 < num_indices; q += 4) {
@@ -1275,7 +1321,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         ai.descriptorPool = g_frames[g_frame].sampler_pool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &g_set1_layout;
-        if (vkAllocateDescriptorSets(g_dev, &ai, &set1) != VK_SUCCESS) return;
+        if (vkAllocateDescriptorSets(g_dev, &ai, &set1) != VK_SUCCESS) { static int w = 0; if (w++ < 3) fprintf(stderr, "[tov] texture descriptor pool exhausted, draw dropped\n"); return; }
         std::vector<VkDescriptorImageInfo> infos(bound.size());
         std::vector<VkWriteDescriptorSet> writes(bound.size());
         for (size_t i = 0; i < bound.size(); ++i) {
@@ -1349,43 +1395,75 @@ void Resolve() {
     int32_t x1 = std::max({fixed(v[0]), fixed(v[2]), fixed(v[4])}), y1 = std::max({fixed(v[1]), fixed(v[3]), fixed(v[5])});
     x0 = (x0 + 127) >> 8; y0 = (y0 + 127) >> 8; x1 = (x1 + 127) >> 8; y1 = (y1 + 127) >> 8;
     const auto mode = Reg<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL);
-    if (mode.vtx_window_offset_enable) {
+    if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
         const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
-        x0 += wo.window_x_offset; x1 += wo.window_x_offset; y0 += wo.window_y_offset; y1 += wo.window_y_offset;
+        const auto tl = Reg<reg::PA_SC_WINDOW_SCISSOR_TL>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL);
+        const auto br = Reg<reg::PA_SC_WINDOW_SCISSOR_BR>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
+        fprintf(stderr, "[resolve raw f%llu] verts %g,%g %g,%g %g,%g -> %d,%d %d,%d; winoff en %u %d,%d (disable %u); scissor %d,%d..%d,%d\n", (unsigned long long)g_frame_counter,
+                v[0], v[1], v[2], v[3], v[4], v[5], x0, y0, x1, y1, unsigned(mode.vtx_window_offset_enable), int(wo.window_x_offset), int(wo.window_y_offset),
+                unsigned(tl.window_offset_disable), int(tl.tl_x), int(tl.tl_y), int(br.br_x), int(br.br_y));
     }
+    // The vertices are in screen coordinates, as is the window scissor; the window offset moves screen to EDRAM-local
+    // coordinates (predicated tiling renders the right tile of the screen at local x = screen x - 576).
     const auto sc_tl = Reg<reg::PA_SC_WINDOW_SCISSOR_TL>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL);
     const auto sc_br = Reg<reg::PA_SC_WINDOW_SCISSOR_BR>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
     x0 = std::clamp<int32_t>(x0, sc_tl.tl_x, sc_br.br_x); x1 = std::clamp<int32_t>(x1, sc_tl.tl_x, sc_br.br_x);
     y0 = std::clamp<int32_t>(y0, sc_tl.tl_y, sc_br.br_y); y1 = std::clamp<int32_t>(y1, sc_tl.tl_y, sc_br.br_y);
+    int32_t off_x = 0, off_y = 0;
+    if (mode.vtx_window_offset_enable) {
+        const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
+        off_x = wo.window_x_offset; off_y = wo.window_y_offset;
+    }
     x0 &= ~7; y0 &= ~7; x1 = (x1 + 7) & ~7; y1 = (y1 + 7) & ~7;
     const int32_t pitch_aligned = int32_t(surf.surface_pitch & ~7u);
-    x1 = std::min(x1, pitch_aligned);
+    x1 = std::min(x1, pitch_aligned - off_x);
     if (x0 >= x1 || y0 >= y1) return;
     const uint32_t width = uint32_t(x1 - x0), height = uint32_t(y1 - y0);
     const uint32_t pitch = std::max<uint32_t>(surf.surface_pitch, 8);
     const bool is_depth = ctl.copy_src_select >= 4;
     if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[ctl.copy_src_select & 3]);
-        fprintf(stderr, "[resolve f%llu] src %u rt base %u pitch %u fmt %u msaa %u rect %d,%d %ux%u dest %08x colorclear %u depthclear %u cmd %u\n", (unsigned long long)g_frame_counter,
+        fprintf(stderr, "[resolve f%llu] src %u rt base %u pitch %u fmt %u msaa %u rect %d,%d %ux%u dest %08x colorclear %u depthclear %u cmd %u destpitch %u destheight %u destfmt %u\n", (unsigned long long)g_frame_counter,
                 unsigned(ctl.copy_src_select), unsigned(ci.color_base), pitch, unsigned(ci.color_format), unsigned(surf.msaa_samples), x0, y0, width, height,
-                g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF, unsigned(ctl.color_clear_enable), unsigned(ctl.depth_clear_enable), unsigned(ctl.copy_command));
+                g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF, unsigned(ctl.color_clear_enable), unsigned(ctl.depth_clear_enable), unsigned(ctl.copy_command),
+                unsigned(Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH).copy_dest_pitch), unsigned(Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH).copy_dest_height),
+                unsigned(Reg<reg::RB_COPY_DEST_INFO>(XE_GPU_REG_RB_COPY_DEST_INFO).copy_dest_format));
     }
     const uint32_t target_height = TargetHeight();
 
     if (!is_depth && (ctl.copy_command == xenos::CopyCommand::kRaw || ctl.copy_command == xenos::CopyCommand::kConvert)) {
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[ctl.copy_src_select]);
-        RtKey key{uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples)};
-        Image& src = ColorRt(key, target_height);
-        const uint32_t dest = g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
+        const RtKey key = MakeKey(uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples));
+        const SampleScale ss = MsaaScale(uint32_t(surf.msaa_samples));
+        Image& src = ColorRt(key, target_height * ss.y);
+        const uint32_t dest_reg = g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
+        // The destination address is that of the window scissor's top-left corner inside a tiled (32x32, 4 bytes/pixel)
+        // surface of copy_dest_pitch x copy_dest_height: tiles of one surface arrive as several resolves, each into its part.
+        const auto dp = Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH);
+        const uint32_t surf_w = std::max<uint32_t>(dp.copy_dest_pitch, uint32_t(x1 - int32_t(sc_tl.tl_x)));
+        const uint32_t surf_h = std::max<uint32_t>(dp.copy_dest_height, uint32_t(y1 - int32_t(sc_tl.tl_y)));
+        const uint32_t tiles_per_row = (surf_w + 31) / 32;
+        const uint32_t tile_offset = ((sc_tl.tl_y >> 5) * tiles_per_row + (sc_tl.tl_x >> 5)) * 4096;
+        const uint32_t dest = dest_reg >= tile_offset ? dest_reg - tile_offset : dest_reg;
+        // The EDRAM is not emulated: a surface that nothing was drawn to under this layout (base, pitch, MSAA) holds, on the
+        // console, whatever another layout left there; copying our empty image would wipe a good earlier copy.
+        const auto owner = g_edram_owner.find(key.base);
+        if (!src.written || owner == g_edram_owner.end() || owner->second.pitch != key.pitch || owner->second.format != key.format) {
+            static std::set<uint32_t> warned;
+            if (warned.insert(dest).second || (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2))
+                fprintf(stderr, "[tov] resolve to 0x%08x skipped: nothing was drawn to rt base %u pitch %u msaa %u (written %d)\n", dest, key.base, key.pitch, key.msaa, int(src.written));
+        } else {
+        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+            fprintf(stderr, "[tov] resolve to 0x%08x executed from rt base %u pitch %u msaa %u (owner pitch %u msaa %u)\n", dest, key.base, key.pitch, key.msaa, owner->second.pitch, owner->second.msaa);
         Image& dst = [&]() -> Image& {
             auto it = g_resolved.find(dest);
-            if (it != g_resolved.end() && it->second.width == width && it->second.height == height && it->second.format == src.format) return it->second;
+            if (it != g_resolved.end() && it->second.width == surf_w && it->second.height == surf_h && it->second.format == src.format) return it->second;
             if (it != g_resolved.end()) {
                 EndRendering();
                 g_frames[g_frame].retired.push_back(it->second);
                 g_resolved.erase(it);
             }
-            Image img = CreateImage(src.format, width, height, 1,
+            Image img = CreateImage(src.format, surf_w, surf_h, 1,
                                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, false, VK_IMAGE_VIEW_TYPE_2D,
                                     VK_IMAGE_ASPECT_COLOR_BIT);
             return g_resolved.emplace(dest, img).first->second;
@@ -1396,29 +1474,35 @@ void Resolve() {
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.srcOffsets[0] = {x0, y0, 0};
-        blit.srcOffsets[1] = {x1, y1, 1};
-        blit.dstOffsets[1] = {int32_t(width), int32_t(height), 1};
-        vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+        blit.srcOffsets[0] = {int32_t((x0 + off_x) * ss.x), int32_t((y0 + off_y) * ss.y), 0};
+        blit.srcOffsets[1] = {int32_t((x1 + off_x) * ss.x), int32_t((y1 + off_y) * ss.y), 1};
+        blit.dstOffsets[0] = {x0 - int32_t(sc_tl.tl_x), y0 - int32_t(sc_tl.tl_y), 0};
+        blit.dstOffsets[1] = {x1 - int32_t(sc_tl.tl_x), y1 - int32_t(sc_tl.tl_y), 1};
+        vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, (ss.x > 1 || ss.y > 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         Barrier(dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         g_last_resolved = dest;
+        }
     }
 
     // Clears performed together with the copy.
     if (ctl.color_clear_enable || ctl.depth_clear_enable) {
         TargetSet t;
-        t.w = pitch;
-        t.h = target_height;
+        const SampleScale cs = MsaaScale(uint32_t(surf.msaa_samples));
+        t.sx = cs.x; t.sy = cs.y;
+        t.w = pitch * cs.x;
+        t.h = target_height * cs.y;
         uint32_t color_clear_rt = ctl.copy_src_select < 4 ? ctl.copy_src_select : 0;
         if (ctl.color_clear_enable && !is_depth) {
             const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[color_clear_rt]);
-            RtKey key{uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples)};
-            t.color[color_clear_rt] = &ColorRt(key, target_height);
+            const RtKey key = MakeKey(uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples));
+            t.color[color_clear_rt] = &ColorRt(key, t.h);
+            t.color[color_clear_rt]->written = true;
+            g_edram_owner[key.base] = key;
         }
         if (ctl.depth_clear_enable) {
             const auto di = Reg<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
-            RtKey key{uint32_t(di.depth_base | (di.depth_base_bit_11 << 11)), pitch, uint32_t(di.depth_format), uint32_t(surf.msaa_samples)};
-            t.depth = &DepthRt(key, target_height);
+            const RtKey key = MakeKey(uint32_t(di.depth_base | (di.depth_base_bit_11 << 11)), pitch, uint32_t(di.depth_format), uint32_t(surf.msaa_samples));
+            t.depth = &DepthRt(key, t.h);
         }
         for (Image* c : t.color) if (c) { t.w = std::min(t.w, c->width); t.h = std::min(t.h, c->height); }
         if (t.depth) { t.w = std::min(t.w, t.depth->width); t.h = std::min(t.h, t.depth->height); }
@@ -1438,7 +1522,7 @@ void Resolve() {
             ca[n].clearValue.depthStencil = {(d >> 8) / 16777215.0f, d & 0xFF};
             ++n;
         }
-        VkClearRect rect{{{x0, y0}, {width, height}}, 0, 1};
+        VkClearRect rect{{{int32_t((x0 + off_x) * cs.x), int32_t((y0 + off_y) * cs.y)}, {width * cs.x, height * cs.y}}, 0, 1};
         if (n) vkCmdClearAttachments(Cmd(), n, ca, 1, &rect);
     }
 }
@@ -1492,6 +1576,20 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     struct Dumped { uint32_t phys, w, h; VkDeviceSize off; };
     std::vector<Dumped> dumped;
     if (dump_dir && shot_now) {
+        EndRendering();
+        for (auto& [rk, img] : g_color_rts) {  // render targets: the name carries base/pitch/format/msaa as phys = base<<8|msaa
+            if (img.format != VK_FORMAT_R8G8B8A8_UNORM) continue;
+            Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkDeviceSize off;
+            RingAlloc(VkDeviceSize(img.width) * img.height * 4, 16, &off);
+            VkBufferImageCopy c{};
+            c.bufferOffset = off;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.imageExtent = {img.width, img.height, 1};
+            vkCmdCopyImageToBuffer(Cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_frames[g_frame].ring.buffer, 1, &c);
+            Barrier(img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            dumped.push_back({0xF0000000u | (rk.base << 12) | (rk.msaa << 8) | (rk.pitch & 0xFF), img.width, img.height, off});
+        }
         for (auto& [phys, img] : g_resolved) {
             if (img.format != VK_FORMAT_R8G8B8A8_UNORM && img.format != VK_FORMAT_B8G8R8A8_UNORM) continue;
             Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
