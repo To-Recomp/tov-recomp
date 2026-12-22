@@ -66,7 +66,7 @@ for automated tests, say so in a report when a state was reached this way).
 Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
 holds up, `: > f` releases), and `TOV_SCREENSHOT_REQUEST=<file>` (with `TOV_SCREENSHOT=<name with %u>`) captures the next frame whenever that file is created
 (`touch` it; the game deletes it). Scripted frame-based input is not reproducible past the first events (their length varies by thousands of frames); a mashed A
-button keeps starting NPC talks in the field, so use these two for exploration. `tools/guest_mem.py` reads the guest memory of the running process
+button keeps starting NPC talks in the field, so use these two for exploration. `tools/play_live.py` wraps both for a running game (`pos`, `hold`, `tap`, `mash`, `walk`, `goto X Z`, `seek` until the action hint shows, `shot`; run it with `--help`), `tools/guest_mem.py` reads the guest memory of the running process
 (`snap`/`floats`/`track` to find which words move with the character, `read` to print words), e.g. to read the player's position or compare memory before and after an input.
 
 Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
@@ -82,12 +82,30 @@ arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q
 Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
 gamma, cube-map face conversion approximated, glslang is run as a subprocess.
 
-## Field facts found with `tools/guest_mem.py` (x360-jp, observed on two runs)
+## Field facts found with `tools/guest_mem.py` and `tools/play_live.py` (x360-jp, observed on three runs)
 
-- The player's world position is three big-endian floats at guest `0x1030F420` (copies at `0x103118D0`, `0x10313D80`); units are about 1/100 of a metre in the Royal
-  Quarter (running speed ~300 per second). Other word triples in the same range are particle effects: find a triple again with `snap` twice while idle and
-  twice after a move (`floats`/`track` or a small script) when the address does not move with the character.
+- The player's world position is three big-endian floats at guest `0x1030F420` (copies at `0x103118D0`, `0x10313D80`: a ring of three 0x24B0-byte objects the
+  game copies between frames, so poking them does not move the character; the simulation state is elsewhere); units are about 1/100 of a metre (running
+  speed ~300 per second). Other word triples in the same range are particle effects and bone arrays. Coordinates are per *sector*: entering a sector (the
+  garden of the Royal Quarter, the mansion's side porch, the interior) re-bases them, so a jump of thousands of units in one second is a sector change,
+  not a bug; a jump of the second coordinate by more than 3000 is a map change (black screen, loading).
+- The stick is relative to the camera, and the camera is fixed per sector, so the direction that goes "up" changes from place to place; measure it with a
+  short probe (`tools/play_live.py goto` does).
 - Balloons (NPC chats, Yuri's own lines such as "I have to hurry and find the blastia core.") freeze the player until A is pressed; they never time out.
-  A script that mashes A in the field keeps starting NPC talks, so it looks like the character is stuck.
-- The Royal Quarter avenue north of the castle gate is a narrow arc; at about (-16920, -7736, -39412) both north and east are blocked while the avenue
-  continues on screen: the trigger that should start the next scene (walkthrough: approach the mansion) has not fired there.
+  A script that mashes A in the field keeps starting NPC talks, so it looks like the character is stuck. Closing the last line of a talk and pressing A again
+  talks again: press A once per line, then walk away.
+- Walkable space is narrow almost everywhere (invisible walls along lawns, curbs and balustrades): the Royal Quarter avenue is a corridor about 1000 units
+  wide that ends in a wall at about (-17000, -7736, -39400) on purpose; the road that continues on screen is scenery. That wall was first taken for a bug.
+- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed:
+  1. Plaza by the painter, along the harbour promenade and past the shop to the Wonder Reporter scene, up the big stairs (map change), the gate scene with the
+     two knocked-out guards, free roaming on the avenue at about (-25250, -7096, -31620).
+  2. The left path into the mansion's garden is a gap in the curb at z about -33160 on the brick strip: stand there and hold `lleft lup` for one second, then
+     `lleft ldown` for one second (the sector changes), then `lleft` 3 s and `lup` 3 s lead to the front door; the arrival scene starts by itself.
+  3. After the scene, the porch: go left along it (hold `lleft`) and it turns the corner onto the side veranda; walk `lup` against the wall in small steps until
+     the hint "A Enter" appears (the first window says "I can't get in this way", press A again on the next one), the enter scene loads the interior.
+  4. Inside: the staircase is at the right of the entrance hall (`ldown lright`, then `lright`, then `lup`); upstairs the walkway is a line from the landing
+     (`lleft`) to its end, where "A Enter" opens the locked door (scene with Repede and the mage); then the "A Exit" hint at the foot of the hall, scene with
+     the knights Adecor and Boccos, and the tutorial battle starts. The action hint (green pill at the bottom right) appears about a second after stopping.
+- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown. Open problems: the speech
+  balloons of the battle intro are empty (no text) and the knights' faces are blank at close range.
+- BACK (the field map) freezes the game, see issue 49.
