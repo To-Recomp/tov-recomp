@@ -63,7 +63,10 @@ for automated tests, say so in a report when a state was reached this way).
 
 Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
 
-Saves: content packages live in `<dirname of TOV_CACHE>/content/<device>/<type>/<package>/` (default `/var/tmp/tov-save/content`); one storage device (the host disk). Sound: the audio render driver runs and frames play through SDL (`TOV_NO_AUDIO=1` disables it), but the game is silent because XMA is not decoded yet.
+Saves: content packages live in `<dirname of TOV_CACHE>/content/<device>/<type>/<package>/` (default `/var/tmp/tov-save/content`); one storage device (the host disk). Sound: the audio render driver runs and frames play through SDL (`TOV_NO_AUDIO=1` disables it). Music and effects are XMA streams decoded by
+`src/xma.cpp` (the hardware's context blocks and register window at 0x7FEA0000) with libavcodec's xma2 decoder: build a minimal static ffmpeg with
+`tools/build_ffmpeg.sh <prefix>` and configure the runtime with `-DTOV_FFMPEG=<prefix>`; without it the game is silent. Debug: `TOV_AUDIO_DUMP=<file>` (the
+mix as raw stereo float32 at 48 kHz), `TOV_XMA_DUMP=<dir>` (input buffers handed to each context, decodable offline), `TOV_XMA_PCM=<file>` (context 0's PCM).
 
 Controller: the first SDL gamepad is port 0 (standard layout, south = A). Without a gamepad the keyboard is the controller:
 arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.

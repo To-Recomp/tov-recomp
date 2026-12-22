@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "audio_out.h"
+#include "xma.h"
 #include "format.h"
 #include "guest.h"
 
@@ -318,8 +319,13 @@ PPC_FUNC(__imp__RtlCompareStringN) {
 }
 
 // ---- audio: contexts and render-driver clients are created and ignored (no sound yet)
-PPC_FUNC(__imp__XMACreateContext) { Log("XMACreateContext\n"); Store32(ctx.r3.u32, AllocVirtual(0x1000, 0x1000)); Ret(ctx, 0); }
-PPC_FUNC(__imp__XMAReleaseContext) {}
+// XMACreateContext(XMAPLAYBACK**): a block of the hardware context array (see xma.cpp)
+PPC_FUNC(__imp__XMACreateContext) {
+    const uint32_t block = tov::xma::AllocateContext();
+    Store32(ctx.r3.u32, block);
+    Ret(ctx, block ? 0 : 0x80070005);
+}
+PPC_FUNC(__imp__XMAReleaseContext) { tov::xma::ReleaseContext(ctx.r3.u32); }
 // XAudioRegisterRenderDriverClient(&{callback, argument}, &handle): the console calls the guest callback whenever the audio
 // hardware wants the next frame of 256 samples at 48 kHz (every 5.33 ms); the title's audio thread waits on it. There is no
 // audio output yet, so frames are only paced.

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include "xma.h"
 #include <iterator>
 #include <vector>
 
@@ -53,6 +54,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!tov::MapGuestMemory() || !tov::LoadImage(pe.data(), pe.size())) return 1;
+    tov::xma::Init();
 
     struct sigaction sa{};
     sa.sa_sigaction = OnFault;

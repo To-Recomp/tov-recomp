@@ -35,7 +35,8 @@ void Open() {
 
 void SubmitFrame(uint32_t guest_samples) {
     std::call_once(g_once, Open);
-    if (!g_stream) return;
+    static FILE* dump = getenv("TOV_AUDIO_DUMP") ? fopen(getenv("TOV_AUDIO_DUMP"), "wb") : nullptr;  // raw stereo float32, 48 kHz
+    if (!g_stream && !dump) return;
     float out[kSamples * 2];
     constexpr float kMix = 0.7071f;
     for (int i = 0; i < kSamples; ++i) {
@@ -48,6 +49,8 @@ void SubmitFrame(uint32_t guest_samples) {
         out[2 * i] = std::clamp(c[0] + kMix * c[2] + 0.5f * c[3] + kMix * c[4], -1.0f, 1.0f);
         out[2 * i + 1] = std::clamp(c[1] + kMix * c[2] + 0.5f * c[3] + kMix * c[5], -1.0f, 1.0f);
     }
+    if (dump) fwrite(out, sizeof(out), 1, dump);
+    if (!g_stream) return;
     // The console pulls a frame every 5.33 ms; keep at most ~100 ms queued so a stalled host does not build up latency.
     if (SDL_GetAudioStreamQueued(g_stream) > int(kRate * 2 * sizeof(float) / 10)) SDL_ClearAudioStream(g_stream);
     SDL_PutAudioStreamData(g_stream, out, sizeof(out));

@@ -15,7 +15,7 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
 target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
@@ -32,3 +32,12 @@ find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
+
+# XMA decoding needs libavcodec's xma2 decoder, which distribution packages leave out: build a minimal static ffmpeg with
+# tools/build_ffmpeg.sh and pass its prefix as TOV_FFMPEG. Without it the game runs silent.
+set(TOV_FFMPEG "" CACHE PATH "prefix of a static ffmpeg with the xma2 decoder (tools/build_ffmpeg.sh)")
+if(TOV_FFMPEG)
+    target_include_directories(tov PRIVATE ${TOV_FFMPEG}/include)
+    target_link_libraries(tov PRIVATE ${TOV_FFMPEG}/lib/libavcodec.a ${TOV_FFMPEG}/lib/libavutil.a m)
+    target_compile_definitions(tov PRIVATE TOV_HAVE_FFMPEG)
+endif()
