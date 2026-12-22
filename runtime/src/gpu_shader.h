@@ -25,7 +25,7 @@ struct alignas(16) SystemConstants {
     uint32_t loop_constants[32];
     float ndc_scale[4];
     float ndc_offset[4];
-    uint32_t flags[4];        // x: alpha test func (0 never .. 7 always) | enable in bit 8, y: unused
+    uint32_t flags[4];        // x: alpha test func (0 never .. 7 always), enable in bit 8, pixel position in bit 9 with its register in bits 16..23; y, z: window offset; w: samples per pixel (x, y << 8)
     float alpha_ref[4];       // x: reference
     uint32_t vertex_fetch[kVertexFetchConstants][4];  // guest dword address, size in dwords, host word offset, 0
 };

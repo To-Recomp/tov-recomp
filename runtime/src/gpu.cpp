@@ -145,6 +145,8 @@ void ExecuteType3(Stream& s, uint32_t packet) {
     const uint32_t body_end = s.pos + count;
     if (packet & 1) {
         const bool pass = (g_bin_select & g_bin_mask) != 0;
+        if (getenv("TOV_GPU_BINLOG") && (opcode == xenos::PM4_DRAW_INDX || opcode == xenos::PM4_DRAW_INDX_2))
+            fprintf(stderr, "[bin] draw select %016llx mask %016llx -> %s\n", (unsigned long long)g_bin_select, (unsigned long long)g_bin_mask, pass ? "run" : "skip");
         if (!pass || opcode == xenos::PM4_XE_SWAP) {
             s.pos = body_end;
             return;

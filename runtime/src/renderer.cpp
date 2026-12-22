@@ -399,30 +399,29 @@ std::string RectGeometryShader() {
     for (int i = 0; i < 16; ++i) s += "layout(location = " + std::to_string(i) + ") in vec4 vo" + std::to_string(i) + "[3];\n";
     for (int i = 0; i < 16; ++i) s += "layout(location = " + std::to_string(i) + ") out vec4 go" + std::to_string(i) + ";\n";
     s += "void main() {\n";
-    auto emit = [&](const std::string& pos, const std::string& expr_i) {
-        std::string r = "  gl_Position = " + pos + ";\n";
-        for (int i = 0; i < 16; ++i) r += "  go" + std::to_string(i) + " = " + expr_i + ";\n";
-        (void)expr_i;
-        return r;
-    };
-    (void)emit;
-    // Vertices 0, 1, 2 are three consecutive corners (top-left, top-right, bottom-right); the fourth is v0 + v2 - v1.
-    auto vert = [&](const std::string& pos, int kind) {
-        std::string r = "  gl_Position = " + pos + ";\n";
-        for (int i = 0; i < 16; ++i) {
-            std::string n = std::to_string(i);
-            std::string e;
-            if (kind < 3) e = "vo" + n + "[" + std::to_string(kind) + "]";
-            else e = "vo" + n + "[0] + vo" + n + "[2] - vo" + n + "[1]";
-            r += "  go" + n + " = " + e + ";\n";
-        }
+    // The three vertices are three corners of an axis-aligned rectangle in any order: the corner is the vertex with the right
+    // angle (k), the others (i, j) are its neighbours, and the fourth corner, opposite to k, is i + j - k.
+    s += "  vec2 p0 = gl_in[0].gl_Position.xy / gl_in[0].gl_Position.w, p1 = gl_in[1].gl_Position.xy / gl_in[1].gl_Position.w, p2 = gl_in[2].gl_Position.xy / gl_in[2].gl_Position.w;\n";
+    s += "  float d0 = abs(dot(p1 - p0, p2 - p0)) / (length(p1 - p0) * length(p2 - p0) + 1e-20);\n";
+    s += "  float d1 = abs(dot(p0 - p1, p2 - p1)) / (length(p0 - p1) * length(p2 - p1) + 1e-20);\n";
+    s += "  float d2 = abs(dot(p0 - p2, p1 - p2)) / (length(p0 - p2) * length(p1 - p2) + 1e-20);\n";
+    s += "  int k = (d0 <= d1 && d0 <= d2) ? 0 : ((d1 <= d2) ? 1 : 2);\n";
+    s += "  int i = (k == 0) ? 1 : 0;\n  int j = (k == 2) ? 1 : 2;\n";
+    auto vert = [&](int kind) {  // 0: k, 1: i, 2: j, 3: the fourth corner
+        auto at = [&](const std::string& what) {
+            if (kind == 0) return what + "[k]";
+            if (kind == 1) return what + "[i]";
+            if (kind == 2) return what + "[j]";
+            return what + "[i] + " + what + "[j] - " + what + "[k]";
+        };
+        std::string r = "  gl_Position = ";
+        if (kind < 3) r += "gl_in[" + std::string(kind == 0 ? "k" : (kind == 1 ? "i" : "j")) + "].gl_Position;\n";
+        else r += "gl_in[i].gl_Position + gl_in[j].gl_Position - gl_in[k].gl_Position;\n";
+        for (int n = 0; n < 16; ++n) r += "  go" + std::to_string(n) + " = " + at("vo" + std::to_string(n)) + ";\n";
         return r + "  EmitVertex();\n";
     };
-    // Strip order v0, v3, v1, v2 walks the corners as a Z.
-    s += vert("gl_in[0].gl_Position", 0);
-    s += vert("gl_in[0].gl_Position + gl_in[2].gl_Position - gl_in[1].gl_Position", 3);
-    s += vert("gl_in[1].gl_Position", 1);
-    s += vert("gl_in[2].gl_Position", 2);
+    // Strip order k, i, j, fourth: the triangles (k, i, j) and (i, j, fourth) share the diagonal i-j.
+    for (int kind : {0, 1, 2, 3}) s += vert(kind);
     s += "  EndPrimitive();\n}\n";
     return s;
 }
@@ -1237,10 +1236,13 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     }
     if (mode.vtx_window_offset_enable) {  // predicated tiling: the window offset turns screen coordinates into tile-local ones
         const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
-        vp.x += wo.window_x_offset;
-        vp.y += wo.window_y_offset;
-        ndc_off[0] += 2.0f * wo.window_x_offset / targets.px_w;
-        ndc_off[1] += 2.0f * wo.window_y_offset / targets.px_h;
+        if (vte.vport_x_scale_ena && vte.vport_y_scale_ena) {  // the offset moves the viewport, or, for screen-space vertices, the vertices
+            vp.x += wo.window_x_offset;
+            vp.y += wo.window_y_offset;
+        } else {
+            ndc_off[0] += 2.0f * wo.window_x_offset / targets.px_w;
+            ndc_off[1] += 2.0f * wo.window_y_offset / targets.px_h;
+        }
     }
     if (vte.vport_z_scale_ena) {
         vp.minDepth = std::clamp(zo, 0.0f, 1.0f);
@@ -1272,6 +1274,15 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     sys->ndc_scale[3] = 1.0f;
     const auto cc = Reg<reg::RB_COLORCONTROL>(XE_GPU_REG_RB_COLORCONTROL);
     sys->flags[0] = (cc.alpha_test_enable ? 0x100u : 0u) | uint32_t(cc.alpha_func);
+    if (Reg<reg::SQ_PROGRAM_CNTL>(XE_GPU_REG_SQ_PROGRAM_CNTL).param_gen) {
+        sys->flags[0] |= 0x200u | (uint32_t(Reg<reg::SQ_CONTEXT_MISC>(XE_GPU_REG_SQ_CONTEXT_MISC).param_gen_pos) << 16);
+        if (mode.vtx_window_offset_enable) {
+            const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
+            sys->flags[1] = uint32_t(int32_t(wo.window_x_offset));
+            sys->flags[2] = uint32_t(int32_t(wo.window_y_offset));
+        }
+        sys->flags[3] = targets.sx | (targets.sy << 8);
+    }
     sys->alpha_ref[0] = F32(g_regs[XE_GPU_REG_RB_ALPHA_REF]);
     // Vertex buffers: each fetch constant the vertex shader reads is copied (endian swapped) into the frame ring.
     for (const auto& vb : vs->shader->vertex_bindings()) {
@@ -1288,7 +1299,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         }
         if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
             fprintf(stderr, "[vb f150] fc %u addr %08x size %u endian %u:", vb.fetch_constant, vf.address * 4, unsigned(vf.size), unsigned(vf.endian));
-            for (uint32_t w = 0; w < std::min<uint32_t>(vf.size, 24); ++w) { float fl; memcpy(&fl, dst + 4 * w, 4); fprintf(stderr, " %g", fl); }
+            for (uint32_t w = 0; w < std::min<uint32_t>(vf.size, 96); ++w) { float fl; memcpy(&fl, dst + 4 * w, 4); fprintf(stderr, " %g", fl); }
             fprintf(stderr, "\n");
             fprintf(stderr, "[consts f150] c0 %g %g %g %g | c1 %g %g %g %g | c2 %g %g %g %g | c3 %g %g %g %g\n",
                     F32(g_regs[0x4000]), F32(g_regs[0x4001]), F32(g_regs[0x4002]), F32(g_regs[0x4003]), F32(g_regs[0x4004]), F32(g_regs[0x4005]), F32(g_regs[0x4006]), F32(g_regs[0x4007]),
@@ -1395,10 +1406,10 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         fprintf(stderr, "[draw f%llu] rt0 base %u pitch %u fmt %u msaa %u | ", (unsigned long long)g_frame_counter, targets.color_key[0].base, targets.color_key[0].pitch,
                 targets.color_key[0].format, targets.color_key[0].msaa);
     if (trace && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
-        fprintf(stderr, "[draw f%llu] vs %016llx ps %016llx prim %u n %u idx %d rt %ux%u written %x viewport %.0f,%.0f %.0fx%.0f z %.2f-%.2f scissor %d,%d %ux%u cull %u blend0 %u mask %x depth %d/%d func %u cmask %08x samplers %zu\n",
-                (unsigned long long)g_frame_counter, (unsigned long long)vs->hash, (unsigned long long)ps->hash, prim_type, num_indices, index ? 1 : 0, targets.w, targets.h,
+        fprintf(stderr, "[draw f%llu #%u] vs %016llx ps %016llx prim %u n %u idx %d rt %ux%u written %x viewport %.0f,%.0f %.0fx%.0f z %.2f-%.2f scissor %d,%d %ux%u cull %u blend0 %u mask %x depth %d/%d func %u cmask %08x samplers %zu src %u dst %u pgen %u\n",
+                (unsigned long long)g_frame_counter, draw_no, (unsigned long long)vs->hash, (unsigned long long)ps->hash, prim_type, num_indices, index ? 1 : 0, targets.w, targets.h,
                 written, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth, scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height, key.cull,
-                key.blend[0][0], key.write_mask[0], key.depth_test, key.depth_write, key.depth_func, g_regs[XE_GPU_REG_RB_COLOR_MASK], bound.size());
+                key.blend[0][0], key.write_mask[0], key.depth_test, key.depth_write, key.depth_func, g_regs[XE_GPU_REG_RB_COLOR_MASK], bound.size(), key.blend[0][1], key.blend[0][2], unsigned(Reg<reg::SQ_PROGRAM_CNTL>(XE_GPU_REG_SQ_PROGRAM_CNTL).param_gen));
     if (trace && rect && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[rect f%llu] ps c0 %g %g %g %g c1 %g %g %g %g blend src %u dst %u fn %u\n", (unsigned long long)g_frame_counter,
                 F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 1]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 2]),
@@ -1485,24 +1496,25 @@ void Resolve() {
     }
     const uint32_t target_height = TargetHeight();
 
+    const uint32_t dest_reg = g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
+    // The destination address is that of the window scissor's top-left corner inside a tiled (32x32, 4 bytes/pixel)
+    // surface of copy_dest_pitch x copy_dest_height: tiles of one surface arrive as several resolves, each into its part.
+    const auto dp = Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH);
+    // A copy narrower than the destination pitch is a part of a wider surface whose origin lies before the base address
+    // (the tile at the scissor corner); a copy as wide as the pitch is a surface of its own, based at the address itself.
+    const bool part = dp.copy_dest_pitch > uint32_t(x1 - x0) && dest_reg >= (((sc_tl.tl_y >> 5) * ((dp.copy_dest_pitch + 31) / 32) + (sc_tl.tl_x >> 5)) * 4096);
+    const int32_t corner_x = part ? 0 : int32_t(sc_tl.tl_x), corner_y = part ? 0 : int32_t(sc_tl.tl_y);
+    const uint32_t surf_w = std::max<uint32_t>(dp.copy_dest_pitch, uint32_t(x1 - corner_x));
+    const uint32_t surf_h = std::max<uint32_t>(dp.copy_dest_height, uint32_t(y1 - corner_y));
+    const uint32_t tiles_per_row = (surf_w + 31) / 32;
+    const uint32_t tile_offset = part ? ((sc_tl.tl_y >> 5) * tiles_per_row + (sc_tl.tl_x >> 5)) * 4096 : 0;
+    const uint32_t dest = dest_reg - tile_offset;
+
     if (!is_depth && (ctl.copy_command == xenos::CopyCommand::kRaw || ctl.copy_command == xenos::CopyCommand::kConvert)) {
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[ctl.copy_src_select]);
         const RtKey key = MakeKey(uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), uint32_t(surf.msaa_samples));
         const SampleScale ss = MsaaScale(uint32_t(surf.msaa_samples));
         Image& src = ColorRt(key, target_height * ss.y);
-        const uint32_t dest_reg = g_regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
-        // The destination address is that of the window scissor's top-left corner inside a tiled (32x32, 4 bytes/pixel)
-        // surface of copy_dest_pitch x copy_dest_height: tiles of one surface arrive as several resolves, each into its part.
-        const auto dp = Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH);
-        // A copy narrower than the destination pitch is a part of a wider surface whose origin lies before the base address
-        // (the tile at the scissor corner); a copy as wide as the pitch is a surface of its own, based at the address itself.
-        const bool part = dp.copy_dest_pitch > uint32_t(x1 - x0) && dest_reg >= (((sc_tl.tl_y >> 5) * ((dp.copy_dest_pitch + 31) / 32) + (sc_tl.tl_x >> 5)) * 4096);
-        const int32_t corner_x = part ? 0 : int32_t(sc_tl.tl_x), corner_y = part ? 0 : int32_t(sc_tl.tl_y);
-        const uint32_t surf_w = std::max<uint32_t>(dp.copy_dest_pitch, uint32_t(x1 - corner_x));
-        const uint32_t surf_h = std::max<uint32_t>(dp.copy_dest_height, uint32_t(y1 - corner_y));
-        const uint32_t tiles_per_row = (surf_w + 31) / 32;
-        const uint32_t tile_offset = part ? ((sc_tl.tl_y >> 5) * tiles_per_row + (sc_tl.tl_x >> 5)) * 4096 : 0;
-        const uint32_t dest = dest_reg - tile_offset;
         // The EDRAM is not emulated: a surface that nothing was drawn to under this layout (base, pitch, MSAA) holds, on the
         // console, whatever another layout left there; copying our empty image would wipe a good earlier copy.
         const auto owner = g_edram_owner.find(key.base);
@@ -1539,6 +1551,49 @@ void Resolve() {
         vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, (ss.x > 1 || ss.y > 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         Barrier(dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         g_last_resolved = dest;
+        }
+    }
+
+    // A depth resolve keeps the depth aspect in a depth image that shaders sample like a texture (fog, depth of field).
+    if (is_depth && (ctl.copy_command == xenos::CopyCommand::kRaw || ctl.copy_command == xenos::CopyCommand::kConvert)) {
+        const auto di = Reg<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
+        const RtKey key = MakeKey(uint32_t(di.depth_base | (di.depth_base_bit_11 << 11)), pitch, uint32_t(di.depth_format), uint32_t(surf.msaa_samples));
+        const SampleScale ss = MsaaScale(uint32_t(surf.msaa_samples));
+        auto sit = g_depth_rts.find(key);
+        if (sit != g_depth_rts.end() && sit->second.height >= target_height * ss.y) {
+            Image& src = sit->second;
+            Image& dst = [&]() -> Image& {
+                auto it = g_resolved.find(dest);
+                if (it != g_resolved.end() && it->second.width == surf_w && it->second.height == surf_h && it->second.format == g_depth_format) return it->second;
+                if (it != g_resolved.end()) {
+                    EndRendering();
+                    g_frames[g_frame].retired.push_back(it->second);
+                    g_resolved.erase(it);
+                }
+                Image img = CreateImage(g_depth_format, surf_w, surf_h, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, VK_IMAGE_VIEW_TYPE_2D,
+                                        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                // Sampling needs a view of one aspect.
+                vkDestroyImageView(g_dev, img.view, nullptr);
+                VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                vi.image = img.image;
+                vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                vi.format = g_depth_format;
+                vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+                VK_CHECK(vkCreateImageView(g_dev, &vi, nullptr, &img.view));
+                return g_resolved.emplace(dest, img).first->second;
+            }();
+            EndRendering();
+            Barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            Barrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageBlit blit{};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            blit.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            blit.srcOffsets[0] = {int32_t((x0 + off_x) * ss.x), int32_t((y0 + off_y) * ss.y), 0};
+            blit.srcOffsets[1] = {int32_t((x1 + off_x) * ss.x), int32_t((y1 + off_y) * ss.y), 1};
+            blit.dstOffsets[0] = {x0 - corner_x, y0 - corner_y, 0};
+            blit.dstOffsets[1] = {x1 - corner_x, y1 - corner_y, 1};
+            vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+            Barrier(dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
     }
 

@@ -92,6 +92,13 @@ protected:
             Line("r[0].x = float(gl_VertexIndex);");
         } else {
             Line("for (int i = 0; i < %u && i < 16; ++i) r[i] = vi[i];", std::max(register_count(), 1u));
+            // Pixel position (SQ_PROGRAM_CNTL.param_gen) in screen pixels: tile-local position minus the window offset.
+            // sys_flags.x bit 9 enables it and bits 16..23 give the register; y, z hold the window offset, w the samples per pixel.
+            Line("if ((sys_flags.x & 0x200u) != 0u) {");
+            Line("  uint pgi = (sys_flags.x >> 16) & 0xFFu;");
+            Line("  if (pgi < %uu) r[pgi] = vec4(floor(gl_FragCoord.xy / vec2(float(sys_flags.w & 0xFFu), float(sys_flags.w >> 8))) - vec2(float(int(sys_flags.y)), float(int(sys_flags.z))), 0.0, 0.0);",
+                 std::max(register_count(), 1u));
+            Line("}");
         }
         Line("int pc = 0;");
         Line("for (int guard = 0; guard < 4096; ++guard) {");
