@@ -59,6 +59,12 @@ and of the following frames with `+<step>` more each, to find the draw that make
 `TOV_INPUT_SCRIPT=<frame>:<button>:<frames>,...` (presses buttons at presented-frame numbers; `a b x y start back up down left right lb rb`;
 for automated tests, say so in a report when a state was reached this way).
 
+`tools/input_script.py` builds that value (single presses, mashing a button over a frame range, left-stick directions `lup ldown lleft lright`).
+
+Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
+
+Saves: content packages live in `<dirname of TOV_CACHE>/content/<device>/<type>/<package>/` (default `/var/tmp/tov-save/content`); one storage device (the host disk). Sound: the audio render driver runs and frames play through SDL (`TOV_NO_AUDIO=1` disables it), but the game is silent because XMA is not decoded yet.
+
 Controller: the first SDL gamepad is port 0 (standard layout, south = A). Without a gamepad the keyboard is the controller:
 arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
 

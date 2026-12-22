@@ -547,7 +547,7 @@ bool Recompiler::Recompile(
     case PPC_INST_BCTR:
         if (switchTable != config.switchTables.end())
         {
-            println("\tswitch ({}.u64) {{", r(switchTable->second.r));
+            println("\tswitch ({}.u32) {{", r(switchTable->second.r));  // the table index is a 32-bit value: upper bits of the register may be stale
 
             for (size_t i = 0; i < switchTable->second.labels.size(); i++)
             {

@@ -43,6 +43,8 @@ DIVISION = re.compile(r"(ctx\.r\d+\.([su](?:32|64))) = (ctx\.r\d+\.\2) / (ctx\.r
 
 
 TIMEBASE = re.compile(r"__rdtsc\(\)")
+# A jump table indexes with the low 32 bits of the register (cmplwi, rlwinm); the upper half can hold the carry of an addi.
+SWITCH = re.compile(r"switch \((ctx\.r\d+)\.u64\) \{")
 
 
 def guard_divisions(ppc: Path) -> int:
@@ -52,6 +54,8 @@ def guard_divisions(ppc: Path) -> int:
         text = src.read_text()
         text, n = DIVISION.subn(r"\1 = tov::Div(\3, \4);", text)
         text, m = TIMEBASE.subn("tov::TimeBase()", text)
+        n += m
+        text, m = SWITCH.subn(r"switch (\1.u32) {", text)
         n += m
         if n:
             src.write_text(text)
