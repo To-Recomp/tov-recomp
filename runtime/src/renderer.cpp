@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <vulkan/vulkan.h>
@@ -1715,7 +1716,10 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     static const uint64_t shot_frame = getenv("TOV_SCREENSHOT_FRAME") ? strtoull(getenv("TOV_SCREENSHOT_FRAME"), nullptr, 10) : 120;
     // TOV_SCREENSHOT_EVERY=N also captures every N-th frame from TOV_SCREENSHOT_FRAME on; a "%u" in the path takes the frame number.
     static const uint64_t shot_every = getenv("TOV_SCREENSHOT_EVERY") ? strtoull(getenv("TOV_SCREENSHOT_EVERY"), nullptr, 10) : 0;
-    const bool shot_now = shot_path && (g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
+    // TOV_SCREENSHOT_REQUEST=<file>: creating that file captures the next frame (the file is deleted), for steering a running game by hand.
+    static const char* shot_request = getenv("TOV_SCREENSHOT_REQUEST");
+    const bool requested = shot_path && shot_request && access(shot_request, F_OK) == 0 && unlink(shot_request) == 0;
+    const bool shot_now = shot_path && (requested || g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
     // TOV_GPU_DUMP_RESOLVED=<dir>: with the screenshot frame, also write every resolved surface (by destination address).
     static const char* dump_dir = getenv("TOV_GPU_DUMP_RESOLVED");
     struct Dumped { uint32_t phys, w, h; VkDeviceSize off; };

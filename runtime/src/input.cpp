@@ -76,6 +76,31 @@ uint16_t ScriptedButtons(int16_t* lx, int16_t* ly) {
     return b;
 }
 
+// TOV_INPUT_FILE=<path>: the buttons named in that file (space separated, same names as the script) are held while it says so;
+// rewrite the file to steer a running game by hand or from a tool (`echo "lup a" > path`, `: > path` releases everything).
+uint16_t FileButtons(int16_t* lx, int16_t* ly) {
+    static const char* path = getenv("TOV_INPUT_FILE");
+    if (!path) return 0;
+    static const struct { const char* name; uint16_t bit; } names[] = {
+        {"a", kA}, {"b", kB}, {"x", kX}, {"y", kY}, {"start", kStart}, {"back", kBack}, {"up", kDpadUp}, {"down", kDpadDown},
+        {"left", kDpadLeft}, {"right", kDpadRight}, {"lb", kLeftShoulder}, {"rb", kRightShoulder},
+    };
+    static const struct { const char* name; int16_t lx, ly; } sticks[] = {{"lup", 0, 32767}, {"ldown", 0, -32767}, {"lleft", -32767, 0}, {"lright", 32767, 0}};
+    char text[256] = {};
+    if (FILE* f = fopen(path, "r")) {
+        fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+    }
+    uint16_t b = 0;
+    for (char* tok = strtok(text, " \t\r\n"); tok; tok = strtok(nullptr, " \t\r\n")) {
+        for (const auto& n : names)
+            if (!strcmp(tok, n.name)) b |= n.bit;
+        for (const auto& n : sticks)
+            if (!strcmp(tok, n.name)) { if (n.lx) *lx = n.lx; if (n.ly) *ly = n.ly; }
+    }
+    return b;
+}
+
 void OpenFirstGamepad() {
     if (g_gamepad) return;
     int n = 0;
@@ -115,6 +140,7 @@ Pad Read() {  // g_mutex held
     for (const auto& k : kKeyButtons)
         if (g_keys[k.key]) p.buttons |= k.button;
     p.buttons |= ScriptedButtons(&p.lx, &p.ly);
+    p.buttons |= FileButtons(&p.lx, &p.ly);
     if (g_keys[SDL_SCANCODE_A]) p.lx = -32767;
     if (g_keys[SDL_SCANCODE_D]) p.lx = 32767;
     if (g_keys[SDL_SCANCODE_W]) p.ly = 32767;

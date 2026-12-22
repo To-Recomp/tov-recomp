@@ -61,6 +61,12 @@ for automated tests, say so in a report when a state was reached this way).
 
 `tools/input_script.py` builds that value (single presses, mashing a button over a frame range, left-stick directions `lup ldown lleft lright`).
 
+Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
+holds up, `: > f` releases), and `TOV_SCREENSHOT_REQUEST=<file>` (with `TOV_SCREENSHOT=<name with %u>`) captures the next frame whenever that file is created
+(`touch` it; the game deletes it). Scripted frame-based input is not reproducible past the first events (their length varies by thousands of frames); a mashed A
+button keeps starting NPC talks in the field, so use these two for exploration. `tools/guest_mem.py` reads the guest memory of the running process
+(`snap`/`floats`/`track` to find which words move with the character, `read` to print words), e.g. to read the player's position or compare memory before and after an input.
+
 Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
 
 Saves: content packages live in `<dirname of TOV_CACHE>/content/<device>/<type>/<package>/` (default `/var/tmp/tov-save/content`); one storage device (the host disk). Sound: the audio render driver runs and frames play through SDL (`TOV_NO_AUDIO=1` disables it). Music and effects are XMA streams decoded by

@@ -22,6 +22,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/frame.h>
+#include <libavutil/log.h>
 #include <libavutil/mem.h>
 }
 #endif
@@ -338,7 +339,12 @@ void Start() {
 
 }  // namespace
 
-void Init() { std::call_once(g_started, Start); }
+void Init() {
+#ifdef TOV_HAVE_FFMPEG
+    av_log_set_level(AV_LOG_ERROR);  // the xma2 decoder warns about skipped-sample timestamps on every stream
+#endif
+    std::call_once(g_started, Start);
+}
 
 uint32_t AllocateContext() {
     Init();
