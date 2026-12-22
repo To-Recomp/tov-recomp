@@ -16,6 +16,22 @@
 namespace tov {
 std::string g_data_root;   // host directory with the extracted disc data; set by main from --data (read only)
 std::string g_cache_root;  // writable host directory standing in for the cache partition and cache: drive
+
+// Content packages (saves) mounted by XamContentCreateEx under a root name such as "save": guest "save:\\file" is <host>/file.
+static std::mutex g_mount_mutex;
+static std::map<std::string, std::string> g_mounts;
+void MountContent(const std::string& name, const std::string& host) {
+    std::lock_guard<std::mutex> lock(g_mount_mutex);
+    std::string n = name;
+    for (auto& c : n) c = tolower((unsigned char)c);
+    g_mounts[n] = host;
+}
+bool UnmountContent(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_mount_mutex);
+    std::string n = name;
+    for (auto& c : n) c = tolower((unsigned char)c);
+    return g_mounts.erase(n) != 0;
+}
 }
 
 using namespace tov;
@@ -24,7 +40,7 @@ namespace {
 constexpr uint32_t kStatusSuccess = 0, kStatusNoSuchFile = 0xC000000F, kStatusObjectNameNotFound = 0xC0000034,
                    kStatusInvalidHandle = 0xC0000008, kStatusEndOfFile = 0xC0000011, kStatusNotImplemented = 0xC0000002;
 
-struct OpenFile { int fd; std::string path; uint64_t position = 0; bool dir = false; std::vector<std::string> entries; size_t next_entry = 0; bool listed = false; };
+struct OpenFile { int fd; std::string path; uint64_t position = 0; bool dir = false; std::vector<std::string> entries; size_t next_entry = 0; bool listed = false; bool delete_on_close = false; };
 std::mutex g_files_mutex;
 std::map<uint32_t, OpenFile> g_files;
 uint32_t g_next_file = 0x8000;
@@ -44,7 +60,19 @@ Resolved Resolve(std::string guest) {
     Resolved r;
     std::string root;
     auto strip = [&](const char* p) { guest = guest.substr(strlen(p)); root = ""; };
-    for (const char* p : disc) if (low.rfind(p, 0) == 0) { strip(p); root = g_data_root; break; }
+    {
+        std::lock_guard<std::mutex> lock(g_mount_mutex);
+        const size_t colon = low.find(":/");
+        const std::string name = colon == std::string::npos ? (!low.empty() && low.back() == ':' ? low.substr(0, low.size() - 1) : "") : low.substr(0, colon);
+        auto m = name.empty() ? g_mounts.end() : g_mounts.find(name);
+        if (m != g_mounts.end()) {
+            root = m->second;
+            r.writable = true;
+            guest = colon == std::string::npos ? std::string() : guest.substr(colon + 2);
+        }
+    }
+    if (root.empty())
+        for (const char* p : disc) if (low.rfind(p, 0) == 0) { strip(p); root = g_data_root; break; }
     if (root.empty())
         for (const char* p : disk) if (low.rfind(p, 0) == 0) { strip(p); root = g_cache_root; r.writable = true; break; }
     if (root.empty()) {  // exact device names without a trailing separator
@@ -167,6 +195,10 @@ bool CloseFileHandle(uint32_t h) {
     auto it = g_files.find(h);
     if (it == g_files.end()) return false;
     close(it->second.fd);
+    if (it->second.delete_on_close) {
+        if (it->second.dir) rmdir(it->second.path.c_str());
+        else unlink(it->second.path.c_str());
+    }
     g_files.erase(it);
     return true;
 }
@@ -240,20 +272,62 @@ PPC_FUNC(__imp__NtQueryInformationFile) {
     }
 }
 
-// NtSetInformationFile(handle, IO_STATUS_BLOCK*, info*, length, class): only the file position
+// NtSetInformationFile(handle, IO_STATUS_BLOCK*, info*, length, class): position (14), delete on close (13), rename (10),
+// end of file (20); allocation size (19) and the rest are accepted and ignored.
 PPC_FUNC(__imp__NtSetInformationFile) {
     Log("NtSetInformationFile 0x%x class %u\n", ctx.r3.u32, ctx.r7.u32);
-    if (ctx.r7.u32 == 14) {
-        std::lock_guard<std::mutex> lock(g_files_mutex);
-        auto it = g_files.find(ctx.r3.u32);
-        if (it == g_files.end()) return Ret(ctx, kStatusInvalidHandle);
-        it->second.position = Load64(ctx.r5.u32);
-        IoStatus(ctx.r4.u32, kStatusSuccess, 0);
-        return Ret(ctx, kStatusSuccess);
+    std::lock_guard<std::mutex> lock(g_files_mutex);
+    auto it = g_files.find(ctx.r3.u32);
+    if (it == g_files.end()) return Ret(ctx, kStatusInvalidHandle);
+    OpenFile& f = it->second;
+    switch (ctx.r7.u32) {
+        case 14: f.position = Load64(ctx.r5.u32); break;
+        case 13: f.delete_on_close = Ptr<uint8_t>(ctx.r5.u32)[0] != 0; break;
+        case 20: if (ftruncate(f.fd, off_t(Load64(ctx.r5.u32))) != 0) Log("ftruncate failed\n"); break;
+        case 10: {  // FILE_RENAME_INFORMATION: replace flag (1, padded to 4), root directory handle (4), ANSI_STRING name
+            const uint32_t name = ctx.r5.u32 + 8;
+            const Resolved to = Resolve(GuestString(Load32(name + 4), Load16(name)));
+            if (to.host.empty() || !to.writable || rename(f.path.c_str(), to.host.c_str()) != 0) {
+                IoStatus(ctx.r4.u32, kStatusNotImplemented, 0);
+                return Ret(ctx, kStatusNotImplemented);
+            }
+            f.path = to.host;
+            break;
+        }
+        default: Log("NtSetInformationFile class %u ignored\n", ctx.r7.u32); break;
     }
-    Log("NtSetInformationFile class %u not implemented\n", ctx.r7.u32);
     IoStatus(ctx.r4.u32, kStatusSuccess, 0);
     Ret(ctx, kStatusSuccess);
+}
+
+// NtQueryVolumeInformationFile(handle, IO_STATUS_BLOCK*, info*, length, class): size (3), device (4), attributes (5).
+PPC_FUNC(__imp__NtQueryVolumeInformationFile) {
+    const uint32_t info = ctx.r5.u32;
+    switch (ctx.r7.u32) {
+        case 3:  // FileFsSizeInformation: total and free allocation units, sectors per unit, bytes per sector
+            Store64(info, 0x100000);
+            Store64(info + 8, 0x80000);
+            Store32(info + 16, 8);
+            Store32(info + 20, 512);
+            IoStatus(ctx.r4.u32, kStatusSuccess, 24);
+            return Ret(ctx, kStatusSuccess);
+        case 4:  // FileFsDeviceInformation: device type (FILE_DEVICE_DISK = 7), characteristics
+            Store32(info, 7);
+            Store32(info + 4, 0);
+            IoStatus(ctx.r4.u32, kStatusSuccess, 8);
+            return Ret(ctx, kStatusSuccess);
+        case 5:  // FileFsAttributeInformation: attributes, maximum name length, name length, name
+            Store32(info, 0x1);
+            Store32(info + 4, 255);
+            Store32(info + 8, 4);
+            memcpy(Ptr<char>(info + 12), "STFS", 4);
+            IoStatus(ctx.r4.u32, kStatusSuccess, 16);
+            return Ret(ctx, kStatusSuccess);
+        default:
+            Log("NtQueryVolumeInformationFile class %u not implemented\n", ctx.r7.u32);
+            IoStatus(ctx.r4.u32, kStatusNotImplemented, 0);
+            return Ret(ctx, kStatusNotImplemented);
+    }
 }
 
 // NtQueryFullAttributesFile(OBJECT_ATTRIBUTES*, FILE_NETWORK_OPEN_INFORMATION*)
