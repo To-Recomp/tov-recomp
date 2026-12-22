@@ -741,30 +741,53 @@ uint32_t TargetHeight() {
     return std::clamp<uint32_t>((std::max<uint32_t>(br.br_y, 720) + 15) & ~15u, 16, 4096);
 }
 
+// A render target that must grow (a later draw covers more rows) keeps its contents: the old image is copied into the top of
+// the new one.
+void CarryOver(Image& old, Image& img, bool depth) {
+    EndRendering();
+    Barrier(old, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkImageSubresourceRange range{img.aspect, 0, 1, 0, 1};
+    if (depth) {
+        const VkClearDepthStencilValue v{1.0f, 0};
+        vkCmdClearDepthStencilImage(Cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &range);
+    } else {
+        const VkClearColorValue v{};
+        vkCmdClearColorImage(Cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &range);
+    }
+    VkImageCopy c{};
+    c.srcSubresource = {img.aspect, 0, 0, 1};
+    c.dstSubresource = {img.aspect, 0, 0, 1};
+    c.extent = {std::min(old.width, img.width), std::min(old.height, img.height), 1};
+    vkCmdCopyImage(Cmd(), old.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    img.written = old.written;
+    g_frames[g_frame].retired.push_back(old);
+}
+
 Image& ColorRt(const RtKey& key, uint32_t height) {
     auto it = g_color_rts.find(key);
     if (it != g_color_rts.end() && it->second.height >= height) return it->second;
-    if (it != g_color_rts.end()) {
-        g_frames[g_frame].retired.push_back(it->second);
-        g_color_rts.erase(it);
-    }
     VkFormat vf = ColorFormatFor(xenos::ColorRenderTargetFormat(key.format));
     Image img = CreateImage(vf, key.pitch, height, 1,
                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                             false, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (it != g_color_rts.end()) {
+        CarryOver(it->second, img, false);
+        g_color_rts.erase(it);
+    }
     return g_color_rts.emplace(key, img).first->second;
 }
 
 Image& DepthRt(const RtKey& key, uint32_t height) {
     auto it = g_depth_rts.find(key);
     if (it != g_depth_rts.end() && it->second.height >= height) return it->second;
-    if (it != g_depth_rts.end()) {
-        g_frames[g_frame].retired.push_back(it->second);
-        g_depth_rts.erase(it);
-    }
     Image img = CreateImage(g_depth_format, key.pitch, height, 1,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                             false, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    if (it != g_depth_rts.end()) {
+        CarryOver(it->second, img, true);
+        g_depth_rts.erase(it);
+    }
     return g_depth_rts.emplace(key, img).first->second;
 }
 
@@ -1107,9 +1130,17 @@ void ClearAliasedTargets(bool is_fill, const TargetSet& t) {
     }
 }
 
+uint32_t g_draw_in_frame = 0;
 void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_type, uint32_t num_indices, const IndexBuffer* index) {
     if (!Init()) return;
     BeginFrame();
+    // TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>] keeps only those draws (numbered from 0) of that frame, to bisect a wrong
+    // image; with a step, each following frame allows <step> more draws at the end.
+    static const char* sel = getenv("TOV_GPU_DRAWS");
+    static unsigned sel_frame = 0, sel_a = 0, sel_b = 0, sel_step = 0;
+    static const bool sel_ok = sel && sscanf(sel, "%u:%u-%u+%u", &sel_frame, &sel_a, &sel_b, &sel_step) >= 3;
+    const uint32_t draw_no = g_draw_in_frame++;
+    if (sel_ok && g_frame_counter >= sel_frame && (draw_no < sel_a || draw_no > sel_b + (g_frame_counter - sel_frame) * sel_step)) return;
     const auto prim = xenos::PrimitiveType(prim_type);
     bool rect = false, quad = false;
     const VkPrimitiveTopology topology = TopologyFor(prim, &rect, &quad);
@@ -1118,7 +1149,9 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
 
     // Targets the pixel shader writes.
     uint32_t written = ps->shader->writes_color_targets();
-    const auto color_mask_reg = g_regs[XE_GPU_REG_RB_COLOR_MASK];
+    // Depth-only mode: the colour part of the EDRAM is left alone (the game clears depth with a rect list drawn in this mode).
+    const bool depth_only = Reg<reg::RB_MODECONTROL>(XE_GPU_REG_RB_MODECONTROL).edram_mode == xenos::EdramMode::kDepthOnly;
+    const uint32_t color_mask_reg = depth_only ? 0u : g_regs[XE_GPU_REG_RB_COLOR_MASK];
     for (uint32_t i = 0; i < 4; ++i)
         if (!((color_mask_reg >> (4 * i)) & 0xF)) written &= ~(1u << i);
     if (!written) written = 1;
@@ -1252,7 +1285,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
             raw = xenos::GpuSwap(raw, vf.endian);
             memcpy(dst + 4 * w, &raw, 4);
         }
-        if (getenv("TOV_GPU_TRACE") && g_frame_counter == TraceFrame()) {
+        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
             fprintf(stderr, "[vb f150] fc %u addr %08x size %u endian %u:", vb.fetch_constant, vf.address * 4, unsigned(vf.size), unsigned(vf.endian));
             for (uint32_t w = 0; w < std::min<uint32_t>(vf.size, 24); ++w) { float fl; memcpy(&fl, dst + 4 * w, 4); fprintf(stderr, " %g", fl); }
             fprintf(stderr, "\n");
@@ -1343,6 +1376,15 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     const float blend_const[4] = {F32(g_regs[XE_GPU_REG_RB_BLEND_RED]), F32(g_regs[XE_GPU_REG_RB_BLEND_GREEN]), F32(g_regs[XE_GPU_REG_RB_BLEND_BLUE]),
                                   F32(g_regs[XE_GPU_REG_RB_BLEND_ALPHA])};
     vkCmdSetBlendConstants(cmd, blend_const);
+    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+        fprintf(stderr, "[rbctl f%llu] colorcontrol %08x depthcontrol %08x modecontrol %08x colorinfo0 %08x surface %08x blendctl0 %08x scmode %08x clip %08x\n", (unsigned long long)g_frame_counter,
+                g_regs[XE_GPU_REG_RB_COLORCONTROL], g_regs[XE_GPU_REG_RB_DEPTHCONTROL], g_regs[XE_GPU_REG_RB_MODECONTROL], g_regs[XE_GPU_REG_RB_COLOR_INFO],
+                g_regs[XE_GPU_REG_RB_SURFACE_INFO], g_regs[XE_GPU_REG_RB_BLENDCONTROL0], g_regs[XE_GPU_REG_PA_SU_SC_MODE_CNTL], g_regs[XE_GPU_REG_PA_CL_CLIP_CNTL]);
+    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+        fprintf(stderr, "[vte f%llu] x_ena %u y_ena %u z_ena %u xs %g xo %g ys %g yo %g px %ux%u\n", (unsigned long long)g_frame_counter, unsigned(vte.vport_x_scale_ena), unsigned(vte.vport_y_scale_ena),
+                unsigned(vte.vport_z_scale_ena), xs, xo, ys, yo, targets.px_w, targets.px_h);
+    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+        fprintf(stderr, "[blendconst f%llu] %g %g %g %g\n", (unsigned long long)g_frame_counter, blend_const[0], blend_const[1], blend_const[2], blend_const[3]);
     const auto sr = Reg<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK);
     vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sr.stencilref);
     vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sr.stencilmask);
@@ -1352,15 +1394,26 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         fprintf(stderr, "[draw f%llu] rt0 base %u pitch %u fmt %u msaa %u | ", (unsigned long long)g_frame_counter, targets.color_key[0].base, targets.color_key[0].pitch,
                 targets.color_key[0].format, targets.color_key[0].msaa);
     if (trace && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
-        fprintf(stderr, "[draw f%llu] vs %016llx ps %016llx prim %u n %u idx %d rt %ux%u written %x viewport %.0f,%.0f %.0fx%.0f z %.2f-%.2f scissor %d,%d %ux%u cull %u blend0 %u mask %x depth %d/%d samplers %zu\n",
+        fprintf(stderr, "[draw f%llu] vs %016llx ps %016llx prim %u n %u idx %d rt %ux%u written %x viewport %.0f,%.0f %.0fx%.0f z %.2f-%.2f scissor %d,%d %ux%u cull %u blend0 %u mask %x depth %d/%d func %u cmask %08x samplers %zu\n",
                 (unsigned long long)g_frame_counter, (unsigned long long)vs->hash, (unsigned long long)ps->hash, prim_type, num_indices, index ? 1 : 0, targets.w, targets.h,
                 written, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth, scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height, key.cull,
-                key.blend[0][0], key.write_mask[0], key.depth_test, key.depth_write, bound.size());
+                key.blend[0][0], key.write_mask[0], key.depth_test, key.depth_write, key.depth_func, g_regs[XE_GPU_REG_RB_COLOR_MASK], bound.size());
     if (trace && rect && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[rect f%llu] ps c0 %g %g %g %g c1 %g %g %g %g blend src %u dst %u fn %u\n", (unsigned long long)g_frame_counter,
                 F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 1]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 2]),
                 F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 3]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 4]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 5]),
                 F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 6]), F32(g_regs[XE_GPU_REG_SHADER_CONSTANT_256_X + 7]), key.blend[0][1], key.blend[0][2], key.blend[0][3]);
+    if (trace && rect && ps->samplers.empty() && vs->hash == 0xd586ad25909212f7ull && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+        xenos::xe_gpu_vertex_fetch_t vf;
+        memcpy(&vf, &g_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 2 * 95], sizeof(vf));
+        fprintf(stderr, "[rectvb f%llu] size %u:", (unsigned long long)g_frame_counter, unsigned(vf.size));
+        for (uint32_t i = 0; i < std::min<uint32_t>(vf.size, 24); ++i) {
+            uint32_t raw = xenos::GpuSwap(__builtin_bswap32(Load32(GpuAddr(vf.address * 4) + 4 * i)), vf.endian);
+            float f; memcpy(&f, &raw, 4);
+            fprintf(stderr, " %g", f);
+        }
+        fprintf(stderr, "\n");
+    }
     const uint32_t dyn_off = uint32_t(ubo_off);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1, &g_frames[g_frame].set0, 1, &dyn_off);
     if (set1) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 1, 1, &set1, 0, nullptr);
@@ -1371,7 +1424,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     } else {
         vkCmdDraw(cmd, draw_count, 1, uint32_t(vertex_offset), 0);
     }
-    ClearAliasedTargets(rect && ps->samplers.empty(), targets);
+    ClearAliasedTargets(rect && ps->samplers.empty() && !depth_only, targets);
 }
 
 void Resolve() {
@@ -1440,11 +1493,15 @@ void Resolve() {
         // The destination address is that of the window scissor's top-left corner inside a tiled (32x32, 4 bytes/pixel)
         // surface of copy_dest_pitch x copy_dest_height: tiles of one surface arrive as several resolves, each into its part.
         const auto dp = Reg<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH);
-        const uint32_t surf_w = std::max<uint32_t>(dp.copy_dest_pitch, uint32_t(x1 - int32_t(sc_tl.tl_x)));
-        const uint32_t surf_h = std::max<uint32_t>(dp.copy_dest_height, uint32_t(y1 - int32_t(sc_tl.tl_y)));
+        // A copy narrower than the destination pitch is a part of a wider surface whose origin lies before the base address
+        // (the tile at the scissor corner); a copy as wide as the pitch is a surface of its own, based at the address itself.
+        const bool part = dp.copy_dest_pitch > uint32_t(x1 - x0) && dest_reg >= (((sc_tl.tl_y >> 5) * ((dp.copy_dest_pitch + 31) / 32) + (sc_tl.tl_x >> 5)) * 4096);
+        const int32_t corner_x = part ? 0 : int32_t(sc_tl.tl_x), corner_y = part ? 0 : int32_t(sc_tl.tl_y);
+        const uint32_t surf_w = std::max<uint32_t>(dp.copy_dest_pitch, uint32_t(x1 - corner_x));
+        const uint32_t surf_h = std::max<uint32_t>(dp.copy_dest_height, uint32_t(y1 - corner_y));
         const uint32_t tiles_per_row = (surf_w + 31) / 32;
-        const uint32_t tile_offset = ((sc_tl.tl_y >> 5) * tiles_per_row + (sc_tl.tl_x >> 5)) * 4096;
-        const uint32_t dest = dest_reg >= tile_offset ? dest_reg - tile_offset : dest_reg;
+        const uint32_t tile_offset = part ? ((sc_tl.tl_y >> 5) * tiles_per_row + (sc_tl.tl_x >> 5)) * 4096 : 0;
+        const uint32_t dest = dest_reg - tile_offset;
         // The EDRAM is not emulated: a surface that nothing was drawn to under this layout (base, pitch, MSAA) holds, on the
         // console, whatever another layout left there; copying our empty image would wipe a good earlier copy.
         const auto owner = g_edram_owner.find(key.base);
@@ -1476,8 +1533,8 @@ void Resolve() {
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[0] = {int32_t((x0 + off_x) * ss.x), int32_t((y0 + off_y) * ss.y), 0};
         blit.srcOffsets[1] = {int32_t((x1 + off_x) * ss.x), int32_t((y1 + off_y) * ss.y), 1};
-        blit.dstOffsets[0] = {x0 - int32_t(sc_tl.tl_x), y0 - int32_t(sc_tl.tl_y), 0};
-        blit.dstOffsets[1] = {x1 - int32_t(sc_tl.tl_x), y1 - int32_t(sc_tl.tl_y), 1};
+        blit.dstOffsets[0] = {x0 - corner_x, y0 - corner_y, 0};
+        blit.dstOffsets[1] = {x1 - corner_x, y1 - corner_y, 1};
         vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, (ss.x > 1 || ss.y > 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         Barrier(dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         g_last_resolved = dest;
@@ -1675,6 +1732,7 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
         CreateSwapchain();
     }
     ++g_frame_counter;
+    g_draw_in_frame = 0;
     g_frame = (g_frame + 1) % kFramesInFlight;
 }
 

@@ -88,9 +88,9 @@ const TranslatedShader* LoadShader(uint32_t type, uint32_t guest, uint32_t dword
         if (!t) Log("shader 0x%016llx (%s, %u dwords) could not be translated\n", (unsigned long long)h, type ? "pixel" : "vertex", dwords);
         else if (const char* dir = getenv("TOV_GPU_DUMP")) {
             char path[512];
-            snprintf(path, sizeof(path), "%s/%s_%016llx.glsl", dir, type ? "ps" : "vs", (unsigned long long)h);
+            snprintf(path, sizeof(path), "%s/%s_%016llx.glsl", dir, type ? "ps" : "vs", (unsigned long long)t->hash);
             if (FILE* f = fopen(path, "w")) { fwrite(t->glsl.data(), 1, t->glsl.size(), f); fclose(f); }
-            snprintf(path, sizeof(path), "%s/%s_%016llx.txt", dir, type ? "ps" : "vs", (unsigned long long)h);
+            snprintf(path, sizeof(path), "%s/%s_%016llx.txt", dir, type ? "ps" : "vs", (unsigned long long)t->hash);
             if (FILE* f = fopen(path, "w")) { fwrite(t->disassembly.data(), 1, t->disassembly.size(), f); fclose(f); }
         }
         it = g_shaders.emplace(h, std::move(t)).first;
