@@ -61,6 +61,8 @@ for automated tests, say so in a report when a state was reached this way).
 
 `tools/input_script.py` builds that value (single presses, mashing a button over a frame range, left-stick directions `lup ldown lleft lright`).
 
+`TOV_GPU_STALL_SECONDS=N` (default 15, 0 disables): when no frame was presented for N seconds, prints what the command processor was doing (idle, executing, rptr/wptr, last fence and IB, the fence memory words); long loading screens print it too. `TOV_GPU_TRACE_REQUEST=<file>` (with `TOV_GPU_TRACE=<any number>`): creating that file traces the next two frames, so a frame of a running game can be traced; `TOV_GPU_DUMP_TEX=<dir>` then also writes every texture of those frames as raw guest bytes (`<addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw`). `TOV_GPU_DRAWS_FILE=<file>`: the file holds `<first> <last>`, only those draws of every frame run (read again each frame), to bisect an image of a running game.
+
 `TOV_GPU_FENCELOG=1` prints the ring pointer moves, indirect buffers and fence writes of the command processor (`[gpu]` lines on stderr), to see what the CPU waits for when the game spins in its GPU-hang watchdog (`sub_820B4A60`).
 
 Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
@@ -109,3 +111,15 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
 - Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown. Open problems: the speech
   balloons of the battle intro are empty (no text) and the knights' faces are blank at close range.
 - BACK (the field map) freezes the game, see issue 49.
+
+## Freezes (issue 49), what is known
+
+- Only with screenshots requested while the game ran a heavy scene, never without: the game stops presenting frames for good. Stall report of such a freeze (clean run, `TOV_GPU_STALL_SECONDS`):
+  `CP idle, rptr == wptr`, the last fence the CP wrote is 0x3e1c7. Guest side (gdb, thread of the main loop inside `sub_820B02C8`, the command-buffer space wait):
+  it waits for the marker word at `*(dev+10896)+4` (0xaccbca16, phase bits 2) to reach phase 3 and a position of 0xaccf231c, the end of an indirect buffer that was
+  written but whose ring packet was never kicked (guest ring position `dev+10952` == the wptr register == 32745), and the last indirect buffer in guest memory ends with
+  marker writes of 0x3e227, 96 above what the GPU wrote. So the guest is waiting for the GPU while the GPU has nothing queued; whichever thread should have kicked the
+  pending buffer did not. Not found: why. Long stalls that end by themselves (minutes) are a different thing: the CP sat in WAIT_REG_MEM while `TOV_GPU_FENCELOG` or
+  `TOV_GPU_DUMP_RESOLVED` made it slow.
+- The stall report plus `thread apply all bt`, and reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10952` ring position, `+14916` buffer write position,
+  `+14920` phase counter, are the starting points.

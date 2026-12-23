@@ -126,10 +126,11 @@ VkCommandPool g_pool = VK_NULL_HANDLE;
 Frame g_frames[kFramesInFlight];
 uint32_t g_frame = 0;
 uint64_t g_frame_counter = 0;
-// Frame traced by TOV_GPU_TRACE=<frame> (default 150).
+// Frame traced by TOV_GPU_TRACE=<frame> (default 150); TOV_GPU_TRACE_REQUEST=<file> moves it to the frame after the file is created.
+uint64_t g_trace_override = 0;
 uint64_t TraceFrame() {
     static const uint64_t f = [] { const char* e = getenv("TOV_GPU_TRACE"); return e && atoi(e) > 0 ? uint64_t(atoi(e)) : uint64_t(150); }();
-    return f;
+    return g_trace_override ? g_trace_override : f;
 }
 bool g_frame_open = false;
 VkDescriptorSetLayout g_set0_layout = VK_NULL_HANDLE, g_set1_layout = VK_NULL_HANDLE;
@@ -1086,6 +1087,17 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             vkCmdCopyBufferToImage(Cmd(), g_frames[g_frame].ring.buffer, tex.image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
             Barrier(tex.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             tex.hash = h;
+            // TOV_GPU_DUMP_TEX=<dir>: every texture of the traced frame as it is in guest memory, <addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw,
+            // to try other decodings offline.
+            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%08x_f%u_d%u_%ux%u_p%u_t%u_e%u_s%03x.raw", dump, phys, unsigned(f.format), unsigned(f.dimension), f.size_2d.width + 1,
+                         f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
+                if (FILE* fp = fopen(path, "wb")) {
+                    fwrite(Ptr<uint8_t>(GpuAddr(phys)), 1, bytes, fp);
+                    fclose(fp);
+                }
+            }
             // TOV_GPU_DUMP_TEX=<dir>: decoded 8-bit RGBA textures of the traced frame as <addr>.ppm (colour) and <addr>_a.pgm (alpha).
             if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2 && !volume && layers == 1 &&
                                                                 (d.format == VK_FORMAT_R8G8B8A8_UNORM || d.format == VK_FORMAT_B8G8R8A8_UNORM)) {
@@ -1164,6 +1176,20 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     static const bool sel_ok = sel && sscanf(sel, "%u:%u-%u+%u", &sel_frame, &sel_a, &sel_b, &sel_step) >= 3;
     const uint32_t draw_no = g_draw_in_frame++;
     if (sel_ok && g_frame_counter >= sel_frame && (draw_no < sel_a || draw_no > sel_b + (g_frame_counter - sel_frame) * sel_step)) return;
+    // TOV_GPU_DRAWS_FILE=<file>: the file holds "<first> <last>" (read again at the first draw of every frame): only those draws of every
+    // frame run, so a wrong image of a running game can be bisected without restarting it. No file or empty file: all draws.
+    static const char* sel_file = getenv("TOV_GPU_DRAWS_FILE");
+    static unsigned file_a = 0, file_b = ~0u;
+    if (sel_file && draw_no == 0) {
+        file_a = 0;
+        file_b = ~0u;
+        if (FILE* f = fopen(sel_file, "r")) {
+            unsigned a, b;
+            if (fscanf(f, "%u %u", &a, &b) == 2) { file_a = a; file_b = b; }
+            fclose(f);
+        }
+    }
+    if (sel_file && (draw_no < file_a || draw_no > file_b)) return;
     const auto prim = xenos::PrimitiveType(prim_type);
     bool rect = false, quad = false;
     const VkPrimitiveTopology topology = TopologyFor(prim, &rect, &quad);
@@ -1719,6 +1745,8 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     // TOV_SCREENSHOT_REQUEST=<file>: creating that file captures the next frame (the file is deleted), for steering a running game by hand.
     static const char* shot_request = getenv("TOV_SCREENSHOT_REQUEST");
     const bool requested = shot_path && shot_request && access(shot_request, F_OK) == 0 && unlink(shot_request) == 0;
+    static const char* trace_request = getenv("TOV_GPU_TRACE_REQUEST");
+    if (trace_request && access(trace_request, F_OK) == 0 && unlink(trace_request) == 0) g_trace_override = g_frame_counter + 1;
     const bool shot_now = shot_path && (requested || g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
     // TOV_GPU_DUMP_RESOLVED=<dir>: with the screenshot frame, also write every resolved surface (by destination address).
     static const char* dump_dir = getenv("TOV_GPU_DUMP_RESOLVED");

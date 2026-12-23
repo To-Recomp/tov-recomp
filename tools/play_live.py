@@ -32,7 +32,13 @@ PLAYER_POS = 0x1030F420  # x360-jp field: three big-endian floats; see docs/runt
 
 class Game:
     def __init__(self, args):
-        self.pid = args.pid or int(subprocess.check_output(["pgrep", "-x", "tov"]).split()[0])
+        if args.pid:
+            self.pid = args.pid
+        else:
+            pids = subprocess.run(["pgrep", "-x", "tov"], capture_output=True, text=True).stdout.split()
+            if len(pids) != 1:
+                sys.exit(f"{len(pids)} tov processes running: pass --pid (several games would also share one input file)")
+            self.pid = int(pids[0])
         self.input = Path(args.input)
         self.request = Path(args.request)
         self.shots = Path(args.shots) if args.shots else None

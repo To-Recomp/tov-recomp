@@ -28,6 +28,9 @@ uint32_t g_ring = 0, g_ring_dwords = 0, g_writeback = 0;
 std::atomic<bool> g_started{false};
 std::atomic<uint64_t> g_swaps{0};
 uint32_t g_rptr = 0;
+// What the command processor is doing, for the stall report (TOV_GPU_STALL_SECONDS): 0 idle, 1 executing, 2 inside WAIT_REG_MEM.
+std::atomic<int> g_cp_state{0};
+std::atomic<uint32_t> g_last_fence_addr{0}, g_last_fence_value{0}, g_last_ib{0}, g_last_kick_wptr{0};
 uint32_t g_interrupt_fn = 0, g_interrupt_user = 0;
 uint64_t g_bin_mask = 0xFFFFFFFFFFFFFFFFull, g_bin_select = 0xFFFFFFFFFFFFFFFFull;
 
@@ -160,12 +163,14 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             if (getenv("TOV_GPU_IBLOG")) Log("IB 0x%08x len %u\n", ptr, len);
             static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
             if (fencelog && s.ring) fprintf(stderr, "[gpu] IB 0x%08x len %u rptr %u\n", ptr, len, s.pos);
+            g_last_ib = ptr;
             Stream ib{GpuAddr(ptr), 0, false, 0, len};
             ExecuteStream(ib);
         } break;
         case xenos::PM4_WAIT_REG_MEM: {
             const uint32_t info = s.Read(), addr = s.Read(), ref = s.Read(), mask = s.Read(), wait = s.Read();
             const bool memory = (info & 0x10) != 0;
+            g_cp_state = 2;
             for (uint32_t spins = 0;; ++spins) {
                 uint32_t value;
                 if (memory) {
@@ -174,7 +179,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
                     if (addr == XE_GPU_REG_COHER_STATUS_HOST) g_regs[addr] = 0;
                     value = addr < kRegisterCount ? g_regs[addr] : 0;
                 }
-                if (Compare(info, value, mask, ref)) break;
+                if (Compare(info, value, mask, ref)) { g_cp_state = 1; break; }
                 if (spins == 500) {
                     Log("WAIT_REG_MEM stuck: info 0x%x addr 0x%x ref 0x%x mask 0x%x value 0x%x (stream %s pos %u)\n", info, addr, ref, mask, value,
                         s.ring ? "ring" : "indirect", s.pos);
@@ -219,6 +224,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             if (pktlog) Log("EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%x\n", initiator, address, value);
             static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
             if (fencelog) fprintf(stderr, "[gpu] EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%08x\n", initiator, address, value);
+            if (!((initiator >> 31) & 1)) { g_last_fence_addr = address; g_last_fence_value = value; }
             GpuStore(address, (initiator >> 31) & 1 ? uint32_t(g_swaps.load()) : value);
         } break;
         case xenos::PM4_EVENT_WRITE_EXT: {
@@ -388,8 +394,11 @@ void Run() {
         static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
         if (fencelog) fprintf(stderr, "[gpu] CP kick rptr %u -> wptr %u\n", g_rptr, wptr);
         Stream s{g_ring, g_ring_dwords, true, g_rptr, wptr};
+        g_cp_state = 1;
+        g_last_kick_wptr = wptr;
         ExecuteStream(s);
         g_rptr = wptr;
+        g_cp_state = 0;
         if (g_writeback) Store32(g_writeback, g_rptr);
     }
 }
@@ -421,6 +430,24 @@ void Start() {
     Store32(window + 4 * 0x1951, 1);
     Store32(window + 4 * 0x1961, 0x050002D0);
     std::thread(Run).detach();
+    // TOV_GPU_STALL_SECONDS=N (default 15, 0 disables): when no frame has been presented for N seconds, print what the command processor is
+    // doing and the last fence it wrote, so a freeze can be told apart (guest waiting for a fence that was never submitted, or the CP stuck).
+    const uint32_t stall_s = getenv("TOV_GPU_STALL_SECONDS") ? uint32_t(atoi(getenv("TOV_GPU_STALL_SECONDS"))) : 15;
+    if (stall_s)
+        std::thread([stall_s] {
+            uint64_t last = g_swaps.load();
+            uint32_t still = 0;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                const uint64_t now = g_swaps.load();
+                if (now != last || now == 0) { last = now; still = 0; continue; }
+                if (++still % stall_s) continue;
+                const uint32_t wptr = Load32(kWptrRegister) % g_ring_dwords;
+                fprintf(stderr, "[tov] no frame for %u s after swap %llu: CP %s, rptr %u wptr %u (last kick to %u), last fence 0x%08x <- 0x%08x, last IB 0x%08x, fence memory 0x%08x 0x%08x\n",
+                        still, (unsigned long long)now, g_cp_state == 0 ? "idle" : g_cp_state == 1 ? "executing" : "in WAIT_REG_MEM", g_rptr, wptr, g_last_kick_wptr.load(),
+                        g_last_fence_addr.load(), g_last_fence_value.load(), g_last_ib.load(), Load32(GpuAddr(0x0d022000)), Load32(GpuAddr(0x0d022004)));
+            }
+        }).detach();
 }
 
 uint64_t SwapCount() { return g_swaps.load(); }
