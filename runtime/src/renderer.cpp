@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -1098,6 +1099,15 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
                     fclose(fp);
                 }
             }
+            // The same texture after detiling and endian swap, still in its Vulkan block format: <addr>_vk<VkFormat>_<w>x<h>.dec
+            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/%08x_vk%u_%ux%u.dec", dump, phys, unsigned(d.format), d.width, d.height);
+                if (FILE* fp = fopen(path, "wb")) {
+                    fwrite(d.data.data(), 1, d.data.size(), fp);
+                    fclose(fp);
+                }
+            }
             // TOV_GPU_DUMP_TEX=<dir>: decoded 8-bit RGBA textures of the traced frame as <addr>.ppm (colour) and <addr>_a.pgm (alpha).
             if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2 && !volume && layers == 1 &&
                                                                 (d.format == VK_FORMAT_R8G8B8A8_UNORM || d.format == VK_FORMAT_B8G8R8A8_UNORM)) {
@@ -1747,6 +1757,19 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     const bool requested = shot_path && shot_request && access(shot_request, F_OK) == 0 && unlink(shot_request) == 0;
     static const char* trace_request = getenv("TOV_GPU_TRACE_REQUEST");
     if (trace_request && access(trace_request, F_OK) == 0 && unlink(trace_request) == 0) g_trace_override = g_frame_counter + 1;
+    // TOV_GPU_SWAP_SLEEP_MS=N with TOV_GPU_SWAP_SLEEP_EVERY=M: every M-th presented frame the command processor sleeps N ms, the delay of a screenshot without
+    // its readback and file write (to tell a slow command processor from the capture itself).
+    static const uint64_t sleep_ms = getenv("TOV_GPU_SWAP_SLEEP_MS") ? strtoull(getenv("TOV_GPU_SWAP_SLEEP_MS"), nullptr, 10) : 0;
+    static const uint64_t sleep_every = getenv("TOV_GPU_SWAP_SLEEP_EVERY") ? strtoull(getenv("TOV_GPU_SWAP_SLEEP_EVERY"), nullptr, 10) : 60;
+    static const bool burn = getenv("TOV_GPU_SWAP_SLEEP_BURN") != nullptr;  // spin instead of sleeping
+    if (sleep_ms && sleep_every && g_frame_counter > 100 && g_frame_counter % sleep_every == 0) {
+        if (burn) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(sleep_ms);
+            while (std::chrono::steady_clock::now() < until) {}
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+        }
+    }
     const bool shot_now = shot_path && (requested || g_frame_counter == shot_frame || (shot_every && g_frame_counter > shot_frame && g_frame_counter % shot_every == 0));
     // TOV_GPU_DUMP_RESOLVED=<dir>: with the screenshot frame, also write every resolved surface (by destination address).
     static const char* dump_dir = getenv("TOV_GPU_DUMP_RESOLVED");
@@ -1825,19 +1848,23 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
         }
     }
     if (shot_w) {
+        const auto shot_begin = std::chrono::steady_clock::now();
         VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
         char shot_name[512];
         snprintf(shot_name, sizeof shot_name, shot_path, (unsigned)g_frame_counter);
-        FILE* o = fopen(shot_name, "wb");
+        // TOV_SCREENSHOT_NOWRITE=1: take the capture (copy and fence wait) but do not write the file, to tell the capture from the file write.
+        static const bool nowrite = getenv("TOV_SCREENSHOT_NOWRITE") != nullptr;
+        FILE* o = nowrite ? nullptr : fopen(shot_name, "wb");
         if (o) {
             fprintf(o, "P6\n%u %u\n255\n", shot_w, shot_h);
-            for (uint32_t i = 0; i < shot_w * shot_h; ++i) {
-                const uint8_t* px = f.ring.map + shot_off + 4 * i;
-                uint8_t rgb[3] = {px[0], px[1], px[2]};
-                fwrite(rgb, 1, 3, o);
-            }
+            // One burst read of the uncached upload memory, then the conversion from ordinary memory.
+            std::vector<uint8_t> rgba(size_t(shot_w) * shot_h * 4), rgb(size_t(shot_w) * shot_h * 3);
+            memcpy(rgba.data(), f.ring.map + shot_off, rgba.size());
+            for (size_t i = 0, n = size_t(shot_w) * shot_h; i < n; ++i) memcpy(&rgb[3 * i], &rgba[4 * i], 3);
+            fwrite(rgb.data(), 1, rgb.size(), o);
             fclose(o);
-            fprintf(stderr, "[tov] screenshot of frame %llu written to %s (%ux%u%s)\n", (unsigned long long)g_frame_counter, shot_name, shot_w, shot_h, shot_rgba ? "" : ", not RGBA8");
+            fprintf(stderr, "[tov] screenshot of frame %llu written to %s (%ux%u%s), %lld ms\n", (unsigned long long)g_frame_counter, shot_name, shot_w, shot_h, shot_rgba ? "" : ", not RGBA8",
+                    (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - shot_begin).count());
         }
     }
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
