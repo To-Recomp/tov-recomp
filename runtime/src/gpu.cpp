@@ -30,6 +30,12 @@ std::atomic<uint64_t> g_swaps{0};
 uint32_t g_rptr = 0;
 // What the command processor is doing, for the stall report (TOV_GPU_STALL_SECONDS): 0 idle, 1 executing, 2 inside WAIT_REG_MEM.
 std::atomic<int> g_cp_state{0};
+std::atomic<uint32_t> g_dropped_packets{0};
+// The last command-processor events (IB executed, fence written, kick), kept cheaply for the stall report.
+struct HistoryEntry { char kind; uint32_t a, b, c; };
+HistoryEntry g_history[256];
+std::atomic<uint32_t> g_history_pos{0};
+void Remember(char kind, uint32_t a, uint32_t b = 0, uint32_t c = 0) { g_history[g_history_pos.fetch_add(1) % 256] = {kind, a, b, c}; }
 std::atomic<uint32_t> g_last_fence_addr{0}, g_last_fence_value{0}, g_last_ib{0}, g_last_kick_wptr{0};
 uint32_t g_interrupt_fn = 0, g_interrupt_user = 0;
 uint64_t g_bin_mask = 0xFFFFFFFFFFFFFFFFull, g_bin_select = 0xFFFFFFFFFFFFFFFFull;
@@ -142,6 +148,9 @@ void ExecuteType3(Stream& s, uint32_t packet) {
     const uint32_t opcode = (packet >> 8) & 0x7F;
     const uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
     if (s.Remaining() < count) {
+        Log("CP dropped a type-3 packet: opcode 0x%02x needs %u dwords, %u left (%s, pos %u, end %u, header 0x%08x)\n", opcode, count, s.Remaining(),
+            s.ring ? "ring" : "indirect", s.pos, s.end, packet);
+        ++g_dropped_packets;
         s.pos = s.end;
         return;
     }
@@ -164,6 +173,10 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
             if (fencelog && s.ring) fprintf(stderr, "[gpu] IB 0x%08x len %u rptr %u\n", ptr, len, s.pos);
             g_last_ib = ptr;
+            Remember('I', ptr, len, s.pos);
+            // TOV_GPU_IB_LAG_US=N: sleep N microseconds before every indirect buffer, to make the GPU the slow side (what a screenshot does to a frame).
+            static const uint32_t lag_us = getenv("TOV_GPU_IB_LAG_US") ? uint32_t(atoi(getenv("TOV_GPU_IB_LAG_US"))) : 0;
+            if (lag_us) std::this_thread::sleep_for(std::chrono::microseconds(lag_us));
             Stream ib{GpuAddr(ptr), 0, false, 0, len};
             ExecuteStream(ib);
         } break;
@@ -225,6 +238,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             static const bool fencelog = getenv("TOV_GPU_FENCELOG") != nullptr;
             if (fencelog) fprintf(stderr, "[gpu] EVENT_WRITE_SHD init 0x%x addr 0x%08x value 0x%08x\n", initiator, address, value);
             if (!((initiator >> 31) & 1)) { g_last_fence_addr = address; g_last_fence_value = value; }
+            Remember((initiator >> 31) & 1 ? 'S' : 'F', address, value, s.ring ? s.pos : ~0u);
             GpuStore(address, (initiator >> 31) & 1 ? uint32_t(g_swaps.load()) : value);
         } break;
         case xenos::PM4_EVENT_WRITE_EXT: {
@@ -362,12 +376,19 @@ void ExecuteStream(Stream& s) {
         switch (packet >> 30) {
             case 0: {
                 const uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
-                if (s.Remaining() < count) { s.pos = s.end; return; }
+                if (s.Remaining() < count) {
+                    Log("CP dropped a type-0 packet: %u dwords needed, %u left (%s, pos %u, end %u, header 0x%08x)\n", count, s.Remaining(),
+                        s.ring ? "ring" : "indirect", s.pos, s.end, packet);
+                    ++g_dropped_packets;
+                    s.pos = s.end;
+                    return;
+                }
                 const uint32_t base = packet & 0x7FFF;
                 const bool one = (packet >> 15) & 1;
                 for (uint32_t m = 0; m < count; ++m) WriteRegister(one ? base : base + m, s.Read());
             } break;
             case 1: {
+                Log("CP type-1 packet 0x%08x (%s, pos %u)\n", packet, s.ring ? "ring" : "indirect", s.pos);
                 const uint32_t r1 = packet & 0x7FF, r2 = (packet >> 11) & 0x7FF;
                 WriteRegister(r1, s.Read());
                 WriteRegister(r2, s.Read());
@@ -396,6 +417,7 @@ void Run() {
         Stream s{g_ring, g_ring_dwords, true, g_rptr, wptr};
         g_cp_state = 1;
         g_last_kick_wptr = wptr;
+        Remember('K', g_rptr, wptr);
         ExecuteStream(s);
         g_rptr = wptr;
         g_cp_state = 0;
@@ -443,9 +465,17 @@ void Start() {
                 if (now != last || now == 0) { last = now; still = 0; continue; }
                 if (++still % stall_s) continue;
                 const uint32_t wptr = Load32(kWptrRegister) % g_ring_dwords;
-                fprintf(stderr, "[tov] no frame for %u s after swap %llu: CP %s, rptr %u wptr %u (last kick to %u), last fence 0x%08x <- 0x%08x, last IB 0x%08x, fence memory 0x%08x 0x%08x\n",
+                fprintf(stderr, "[tov] no frame for %u s after swap %llu: CP %s, rptr %u wptr %u (last kick to %u), last fence 0x%08x <- 0x%08x, last IB 0x%08x, fence memory 0x%08x 0x%08x, %u dropped packets\n",
                         still, (unsigned long long)now, g_cp_state == 0 ? "idle" : g_cp_state == 1 ? "executing" : "in WAIT_REG_MEM", g_rptr, wptr, g_last_kick_wptr.load(),
-                        g_last_fence_addr.load(), g_last_fence_value.load(), g_last_ib.load(), Load32(GpuAddr(0x0d022000)), Load32(GpuAddr(0x0d022004)));
+                        g_last_fence_addr.load(), g_last_fence_value.load(), g_last_ib.load(), Load32(GpuAddr(0x0d022000)), Load32(GpuAddr(0x0d022004)), g_dropped_packets.load());
+                if (still == stall_s) {
+                    PrintBlockedWaits(2.0);
+                    const uint32_t pos = g_history_pos.load();
+                    for (uint32_t i = pos > 48 ? pos - 48 : 0; i < pos; ++i) {
+                        const HistoryEntry& e = g_history[i % 256];
+                        fprintf(stderr, "[tov]   %c 0x%08x 0x%08x 0x%08x\n", e.kind, e.a, e.b, e.c);
+                    }
+                }
             }
         }).detach();
 }

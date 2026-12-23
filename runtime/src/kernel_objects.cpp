@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "guest.h"
 
@@ -29,6 +30,21 @@ struct KObject {
     std::thread host;
     // guest address of the object header handed out by ObReferenceObjectByHandle (0 = none)
     uint32_t guest_object = 0;
+};
+
+// The waits that are blocking right now, for the stall report (TOV_GPU_STALL_SECONDS): what the thread waits on and from which guest address.
+struct BlockedWait { uint32_t what, lr; const char* api; std::chrono::steady_clock::time_point since; };
+std::mutex g_blocked_mutex;
+std::map<std::thread::id, BlockedWait> g_blocked;
+struct BlockedScope {
+    BlockedScope(uint32_t what, uint32_t lr, const char* api) {
+        std::lock_guard<std::mutex> lock(g_blocked_mutex);
+        g_blocked[std::this_thread::get_id()] = {what, lr, api, std::chrono::steady_clock::now()};
+    }
+    ~BlockedScope() {
+        std::lock_guard<std::mutex> lock(g_blocked_mutex);
+        g_blocked.erase(std::this_thread::get_id());
+    }
 };
 
 std::mutex g_table_mutex;
@@ -239,12 +255,14 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx) {
     auto o = Find(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
     tov::Log("NtWait 0x%x timeout=%u lr 0x%llx\n", ctx.r3.u32, ctx.r6.u32, (unsigned long long)ctx.lr);
+    tov::BlockedScope blocked(ctx.r3.u32, uint32_t(ctx.lr), ctx.r6.u32 ? "NtWait (timed)" : "NtWait");
     Ret(ctx, tov::Wait(*o, ctx.r6.u32));
 }
 
 // KeWaitForSingleObject(object*, reason, mode, alertable, timeout*)
 PPC_FUNC(__imp__KeWaitForSingleObject) {
     tov::Log("KeWait 0x%x timeout=0x%x lr 0x%llx\n", ctx.r3.u32, ctx.r7.u32, (unsigned long long)ctx.lr);
+    tov::BlockedScope blocked(ctx.r3.u32, uint32_t(ctx.lr), ctx.r7.u32 ? "KeWait (timed)" : "KeWait");
     if (!tov::IsHandleObject(ctx.r3.u32)) return Ret(ctx, tov::WaitDispatcher(ctx.r3.u32, ctx.r7.u32));
     auto o = FromGuestObject(ctx.r3.u32);
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
@@ -369,14 +387,53 @@ PPC_FUNC(__imp__KeReleaseSemaphore) {
 // KeWaitForMultipleObjects(count, objects**, wait type (0 all, 1 any), reason, mode, alertable, timeout*, wait block*)
 PPC_FUNC(__imp__KeWaitForMultipleObjects) {
     const uint32_t count = ctx.r3.u32, list = ctx.r4.u32, any = ctx.r5.u32 == 1, timeout = ctx.r9.u32;
-    for (;;) {
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t obj = Load32(list + 4 * i);
-            if (tov::IsHandleObject(obj)) {  // handle-backed objects: wait on the first one only
-                auto o = FromGuestObject(obj);
-                if (o) return Ret(ctx, tov::Wait(*o, timeout) == tov::kStatusSuccess ? i : tov::kStatusTimeout);
+    tov::BlockedScope blocked(list, uint32_t(ctx.lr), "KeWaitForMultipleObjects");
+    bool mixed = false;
+    for (uint32_t i = 0; i < count; ++i) mixed |= tov::IsHandleObject(Load32(list + 4 * i));
+    if (mixed) {
+        // Handle-backed objects keep their own mutex and condition variable, dispatcher objects live in guest memory: poll all of them.
+        // g_disp_mutex is taken before an object's mutex, and nothing else nests the two.
+        const bool timed = timeout != 0;
+        const int64_t t = timed ? static_cast<int64_t>(tov::Load64(timeout)) : 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(t < 0 ? -t * 100 : 0);
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> disp(tov::g_disp_mutex);
+                std::vector<std::shared_ptr<KObject>> objects(count);
+                std::vector<bool> ready(count);
+                uint32_t ready_count = 0;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint32_t obj = Load32(list + 4 * i);
+                    if (tov::IsHandleObject(obj)) {
+                        objects[i] = FromGuestObject(obj);
+                        if (!objects[i]) { ready[i] = true; ++ready_count; continue; }
+                        std::lock_guard<std::mutex> lock(objects[i]->m);
+                        ready[i] = objects[i]->kind == KObject::Event ? objects[i]->signaled : objects[i]->kind == KObject::Semaphore ? objects[i]->count > 0 : objects[i]->finished;
+                    } else {
+                        ready[i] = tov::Signal(obj) > 0;
+                    }
+                    ready_count += ready[i];
+                }
+                if (any ? ready_count > 0 : ready_count == count) {
+                    for (uint32_t i = 0; i < count; ++i) {
+                        if (!ready[i]) continue;
+                        if (objects[i]) {
+                            std::lock_guard<std::mutex> lock(objects[i]->m);
+                            if (objects[i]->kind == KObject::Event && !objects[i]->manual_reset) objects[i]->signaled = false;
+                            if (objects[i]->kind == KObject::Semaphore) --objects[i]->count;
+                        } else {
+                            tov::TryAcquire(Load32(list + 4 * i));
+                        }
+                        if (any) return Ret(ctx, i);
+                    }
+                    return Ret(ctx, 0);
+                }
             }
+            if (timed && std::chrono::steady_clock::now() >= deadline) return Ret(ctx, tov::kStatusTimeout);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
         }
+    }
+    for (;;) {
         std::unique_lock<std::mutex> lock(tov::g_disp_mutex);
         auto ready = [&]() -> int {
             for (uint32_t i = 0; i < count; ++i) {
@@ -397,3 +454,15 @@ PPC_FUNC(__imp__KeWaitForMultipleObjects) {
         return Ret(ctx, uint32_t(hit));
     }
 }
+
+namespace tov {
+// Prints the waits that have been blocking for at least `min_seconds`, one line each.
+void PrintBlockedWaits(double min_seconds) {
+    std::lock_guard<std::mutex> lock(g_blocked_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& [tid, w] : g_blocked) {
+        const double s = std::chrono::duration<double>(now - w.since).count();
+        if (s >= min_seconds) fprintf(stderr, "[tov]   blocked %.0f s: %s on 0x%08x from guest 0x%08x\n", s, w.api, w.what, w.lr);
+    }
+}
+}  // namespace tov

@@ -50,6 +50,7 @@ uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0, uint32_t cpu =
 void SetCurrentCpu(uint32_t cpu);
 // The byte holding the calling thread's processor number; another thread may write it to move this one (KeSetAffinityThread).
 uint8_t* ThreadCpuByte();
+void PrintBlockedWaits(double min_seconds);  // guest threads blocked in a kernel wait, for the GPU stall report
 // Recompiled function at a guest address, or nullptr.
 PPCFunc* FunctionAt(uint32_t guest);
 

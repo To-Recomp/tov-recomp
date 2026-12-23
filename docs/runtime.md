@@ -63,6 +63,10 @@ for automated tests, say so in a report when a state was reached this way).
 
 `TOV_GPU_STALL_SECONDS=N` (default 15, 0 disables): when no frame was presented for N seconds, prints what the command processor was doing (idle, executing, rptr/wptr, last fence and IB, the fence memory words); long loading screens print it too. `TOV_GPU_TRACE_REQUEST=<file>` (with `TOV_GPU_TRACE=<any number>`): creating that file traces the next two frames, so a frame of a running game can be traced; `TOV_GPU_DUMP_TEX=<dir>` then also writes every texture of those frames as raw guest bytes (`<addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw`). `TOV_GPU_DRAWS_FILE=<file>`: the file holds `<first> <last>`, only those draws of every frame run (read again each frame), to bisect an image of a running game.
 
+The stall report (`TOV_GPU_STALL_SECONDS`) also prints, once, the guest threads blocked in a kernel wait for two seconds or more (API, object, guest address of the call) and the last 48 command-processor events: `I` indirect buffer (address, dwords, ring position), `F` fence write (address, value), `S` swap-count write, `K` ring kick (rptr, wptr). Packets the processor cannot run (cut by the end of a kick or of an indirect buffer) are logged as `CP dropped ...` and counted in the report.
+
+Tools to tell a slow command processor from other causes: `TOV_GPU_IB_LAG_US=N` sleeps N microseconds before every indirect buffer; `TOV_GPU_SWAP_SLEEP_MS=N` (with `TOV_GPU_SWAP_SLEEP_EVERY=M`, default 60, and `TOV_GPU_SWAP_SLEEP_BURN=1` to spin instead of sleeping) stalls the processor N ms every M-th frame; `TOV_SCREENSHOT_NOWRITE=1` takes captures without writing the file; the capture log line carries the time it took.
+
 `TOV_GPU_FENCELOG=1` prints the ring pointer moves, indirect buffers and fence writes of the command processor (`[gpu]` lines on stderr), to see what the CPU waits for when the game spins in its GPU-hang watchdog (`sub_820B4A60`).
 
 Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
