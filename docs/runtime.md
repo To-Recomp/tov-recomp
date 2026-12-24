@@ -35,3 +35,115 @@ The recompiled game runs on the host: CRT start, thread creation, the D3D initia
 - Audio (XMA decoding, the XAudio render driver) and input (XInput state is reported as not connected).
 - About 120 of the 189 imports are still weak stubs that return 0; the user, content (save) and network functions among them.
 - Only x360-jp has been run. Europe and the undub use the same pipeline and have not been built.
+
+## GPU path (Vulkan)
+
+The command processor (`runtime/src/gpu.cpp`) executes the PM4 stream the title writes: register writes, constants, shader
+loads, fences, CP interrupts (delivered on the CPU number the packet names), resolves and swaps. Shaders are parsed by
+Xenia's microcode layer (`runtime/third_party/xenia`, BSD 3-clause) and translated to GLSL by `gpu_shader.cpp`;
+`renderer.cpp` compiles them with `glslangValidator` (cached under `$XDG_CACHE_HOME/tov-recomp/shaders`), renders into
+host images keyed by their EDRAM base and sample pitch (MSAA surfaces are supersampled, so a 4x draw and a 1x resolve of the
+same EDRAM area meet in one image; no real EDRAM emulation) and presents the resolved front buffer through SDL3 + Vulkan.
+
+Build needs the Vulkan headers and loader, SDL3 and `glslangValidator` on the build and run machine.
+
+Debug switches (environment): `TOV_LOG=1` (log), `TOV_GPU_DUMP=<dir>` (translated shaders), `TOV_GPU_TRACE=1` (draws,
+resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
+`TOV_SCREENSHOT=<file.ppm> TOV_SCREENSHOT_FRAME=<n>` (front buffer of frame n as PPM; `%u` in the name and `TOV_SCREENSHOT_EVERY=<n>` repeat it),
+`TOV_GPU_DUMP_RESOLVED=<dir>` (with a screenshot: every resolved surface and render target of that frame), `TOV_GPU_IBLOG=1`,
+`TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `TOV_PLAY_MOVIES=1` (open `movie\*.dat`; they are
+reported missing by default because the XMV player and the XMA decoder do not exist yet), `-DTOV_TRACE_FILE=<list>` at build
+time for guest function tracing (`src/trace.cpp`), `TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>]` (keep only those draws of a frame,
+and of the following frames with `+<step>` more each, to find the draw that makes an image wrong),
+`TOV_GPU_DUMP_TEX=<dir>` (with `TOV_GPU_TRACE=<frame>`: the 8-bit RGBA textures of that frame as PPM), `TOV_GPU_BINLOG=1` (predicated draws),
+`TOV_INPUT_SCRIPT=<frame>:<button>:<frames>,...` (presses buttons at presented-frame numbers; `a b x y start back up down left right lb rb`;
+for automated tests, say so in a report when a state was reached this way).
+
+`tools/input_script.py` builds that value (single presses, mashing a button over a frame range, left-stick directions `lup ldown lleft lright`).
+
+`TOV_GPU_STALL_SECONDS=N` (default 15, 0 disables): when no frame was presented for N seconds, prints what the command processor was doing (idle, executing, rptr/wptr, last fence and IB, the fence memory words); long loading screens print it too. `TOV_GPU_TRACE_REQUEST=<file>` (with `TOV_GPU_TRACE=<any number>`): creating that file traces the next two frames, so a frame of a running game can be traced; `TOV_GPU_DUMP_TEX=<dir>` then also writes every texture of those frames as raw guest bytes (`<addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw`). `TOV_GPU_DRAWS_FILE=<file>`: the file holds `<first> <last>`, only those draws of every frame run (read again each frame), to bisect an image of a running game.
+
+The stall report (`TOV_GPU_STALL_SECONDS`) also prints, once, the guest threads blocked in a kernel wait for two seconds or more (API, object, guest address of the call) and the last 48 command-processor events: `I` indirect buffer (address, dwords, ring position), `F` fence write (address, value), `S` swap-count write, `K` ring kick (rptr, wptr). Packets the processor cannot run (cut by the end of a kick or of an indirect buffer) are logged as `CP dropped ...` and counted in the report.
+
+Tools to tell a slow command processor from other causes: `TOV_GPU_IB_LAG_US=N` sleeps N microseconds before every indirect buffer; `TOV_GPU_SWAP_SLEEP_MS=N` (with `TOV_GPU_SWAP_SLEEP_EVERY=M`, default 60, and `TOV_GPU_SWAP_SLEEP_BURN=1` to spin instead of sleeping) stalls the processor N ms every M-th frame; `TOV_SCREENSHOT_NOWRITE=1` takes captures without writing the file; the capture log line carries the time it took.
+
+`TOV_GPU_FENCELOG=1` prints the ring pointer moves, indirect buffers and fence writes of the command processor (`[gpu]` lines on stderr), to see what the CPU waits for when the game spins in its GPU-hang watchdog (`sub_820B4A60`).
+
+Steering a running game by hand or from a tool: `TOV_INPUT_FILE=<path>` holds the buttons named in that file (same names, space separated; `echo "lup" > f`
+holds up, `: > f` releases), and `TOV_SCREENSHOT_REQUEST=<file>` (with `TOV_SCREENSHOT=<name with %u>`) captures the next frame whenever that file is created
+(`touch` it; the game deletes it). Scripted frame-based input is not reproducible past the first events (their length varies by thousands of frames); a mashed A
+button keeps starting NPC talks in the field, so use these two for exploration. `tools/play_live.py` wraps both for a running game (`pos`, `hold`, `tap`, `mash`, `walk`, `goto X Z`, `seek` until the action hint shows, `shot`; run it with `--help`), `tools/guest_mem.py` reads the guest memory of the running process
+(`snap`/`floats`/`track` to find which words move with the character, `read` to print words), e.g. to read the player's position or compare memory before and after an input.
+
+Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
+
+Saves: content packages live in `<dirname of TOV_CACHE>/content/<device>/<type>/<package>/` (default `/var/tmp/tov-save/content`); one storage device (the host disk). Sound: the audio render driver runs and frames play through SDL (`TOV_NO_AUDIO=1` disables it). Music and effects are XMA streams decoded by
+`src/xma.cpp` (the hardware's context blocks and register window at 0x7FEA0000) with libavcodec's xma2 decoder: build a minimal static ffmpeg with
+`tools/build_ffmpeg.sh <prefix>` and configure the runtime with `-DTOV_FFMPEG=<prefix>`; without it the game is silent. Debug: `TOV_AUDIO_DUMP=<file>` (the
+mix as raw stereo float32 at 48 kHz), `TOV_XMA_DUMP=<dir>` (input buffers handed to each context, decodable offline), `TOV_XMA_PCM=<file>` (context 0's PCM).
+
+Controller: the first SDL gamepad is port 0 (standard layout, south = A). Without a gamepad the keyboard is the controller:
+arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
+
+Texture formats: the common 8-bit, 16-bit, 8888, DXT1-5, DXN and float formats, plus DXT3A and DXT5A (expanded to one 8-bit channel the shaders read as r, r, r, r); CTX1, DXT3A_AS_1_1_1_1, 8_A and 8_B are not supported and `[tov] texture format N ... not supported` names the first fetch that uses one (it is sampled as a placeholder).
+Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
+gamma, cube-map face conversion approximated, glslang is run as a subprocess.
+
+## Field facts found with `tools/guest_mem.py` and `tools/play_live.py` (x360-jp, observed on three runs)
+
+- The player's world position is three big-endian floats at guest `0x1030F420` (copies at `0x103118D0`, `0x10313D80`: a ring of three 0x24B0-byte objects the
+  game copies between frames, so poking them does not move the character; the simulation state is elsewhere); units are about 1/100 of a metre (running
+  speed ~300 per second). Other word triples in the same range are particle effects and bone arrays. Coordinates are per *sector*: entering a sector (the
+  garden of the Royal Quarter, the mansion's side porch, the interior) re-bases them, so a jump of thousands of units in one second is a sector change,
+  not a bug; a jump of the second coordinate by more than 3000 is a map change (black screen, loading).
+- The stick is relative to the camera, and the camera is fixed per sector, so the direction that goes "up" changes from place to place; measure it with a
+  short probe (`tools/play_live.py goto` does).
+- Balloons (NPC chats, Yuri's own lines such as "I have to hurry and find the blastia core.") freeze the player until A is pressed; they never time out.
+  A script that mashes A in the field keeps starting NPC talks, so it looks like the character is stuck. Closing the last line of a talk and pressing A again
+  talks again: press A once per line, then walk away.
+- Walkable space is narrow almost everywhere (invisible walls along lawns, curbs and balustrades): the Royal Quarter avenue is a corridor about 1000 units
+  wide that ends in a wall at about (-17000, -7736, -39400) on purpose; the road that continues on screen is scenery. That wall was first taken for a bug.
+- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed; `tools/route_first_battle.sh` plays it from a New Game (about 15
+  minutes). It has not been seen to run through in one go: three runs stopped at the city-exit guard, two went on when the part after the guard was run again, one
+  was a real freeze (issue 49), so expect to steer the last steps with `play_live.py`:
+  1. Plaza by the painter, along the harbour promenade and past the shop to the Wonder Reporter scene, up the big stairs (map change), the gate scene with the
+     two knocked-out guards, free roaming on the avenue at about (-25250, -7096, -31620).
+  2. The left path into the mansion's garden is a gap in the curb at z about -33160 on the brick strip: stand there and hold `lleft lup` for one second, then
+     `lleft ldown` for one second (the sector changes), then `lleft` 3 s and `lup` 3 s lead to the front door; the arrival scene starts by itself.
+  3. After the scene, the porch: go left along it (hold `lleft`) and it turns the corner onto the side veranda; walk `lup` against the wall in small steps until
+     the hint "A Enter" appears (the first window says "I can't get in this way", press A again on the next one), the enter scene loads the interior.
+  4. Inside: the staircase is at the right of the entrance hall (`ldown lright`, then `lright`, then `lup`); upstairs the walkway is a line from the landing
+     (`lleft`) to its end, where "A Enter" opens the locked door (scene with Repede and the mage); then the "A Exit" hint at the foot of the hall, scene with
+     the knights Adecor and Boccos, and the tutorial battle starts. The action hint (green pill at the bottom right) appears about a second after stopping.
+- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown.
+- **Language (issue 50, empty balloons and tutorial windows, and issue 46, the hint "STR_ VC700").** The game does not read `XGetLanguage` for its text. The
+  constructor of its string dictionary (`sub_821C3480`, the object at the global `0x82554580`, language index at offset 16) calls `XGetGameRegion` and keeps the
+  Japanese text (index 0) only for the values 257 (`0x101`) and 508 (`0x1FC`); anything else selects the English text (index 1) and, through `sub_82339070`, the `US_`
+  sound file names. The runtime used to report the XEX region flags (`0xFD00`), so the Japan disc ran in English. The Japan disc carries English text for the story
+  events but **not for the battle talk (`VA070_009` ...) and the tutorial windows**: their English slot is only the voice tag, so the English balloon is an empty shape
+  and the tutorial window is not shown at all (what the glyph conversion `sub_821518D8` and the layout `sub_821553E0` are handed, read with gdb: `"\t(VA070_009)"` and
+  nothing else). `XGetGameRegion` now returns 257 (`--region` overrides it): the whole game is in Japanese, the `US_` file names are not requested, the skit title on
+  the BACK hint is a real string. Dumping a message block from a running game: `tools/guest_mem.py find PID "Enough beating"` (the event script text of the fight sits at
+  `0x17cff000`, the battle talk table near `0x188b0000`; every entry has a Japanese and an English variant, `\x04(YUR)` is the speaker, `\t(VS02_010)` the voice).
+- Poking the language field of a running game (`/proc/PID/mem`, offset 16 of the object above, to 0) switched the tutorial window and its text to Japanese at once, which
+  is how the cause was confirmed; English remains the right choice for a European or American disc, whose region values differ.
+- BACK (the field map) freezes the game, see issue 49.
+
+## Freezes (issue 49), what is known
+
+Two sorts. Both leave the guest waiting for the GPU while the command processor has nothing it can run.
+
+- With cadence screenshots (`TOV_SCREENSHOT_EVERY`) the game used to stop within minutes: the capture read the non-cached upload memory pixel by pixel (~290 ms) and
+  that is fixed (one burst read, ~17 ms); no freeze in 8 minutes of title and 35000 frames of route afterwards.
+- Without any capture it still happens, roughly once per 20-60 minutes of play and at random points (swap 1146 on the title, 14737, 51127, 62234 in different runs;
+  other runs go over 70000 swaps). Stall report: `CP idle, rptr == wptr`, last fence 0xa01 against a driver counter 70 or 96 higher, a few KB (title) to 155 KB (play) of
+  indirect-buffer content written past the last marker the GPU executed and never queued in the ring. The guest main thread sits in `sub_820B1298` (wait for a fence;
+  watchdog `sub_820B4A60` every iteration, which would call `sub_820B56E0` after 5 s without progress) called from the flush-and-fence function `sub_820B3F78`.
+  It only flushes when the fence it waits for is the newest one (`sub_820B1198`); an older fence relies on another thread having flushed. The helper thread
+  `sub_820CA8F8` (waits 30 ms on the event the GPU interrupt callback sets, and flushes through `sub_820B3F78` on timeout when `dev+10942 & 2`) is alive and idle.
+  Not found: why that flush is skipped. `TOV_GPU_DRAWS_FILE` is not the cause (froze with and without it).
+- One run froze in a third way: the CP was "executing" for 220 s and then stuck in `WAIT_REG_MEM` on the scratch write-back word (`0xad023000`, expected 0x10, found 0)
+  that the driver uses for its interrupt hand-shake (`dev+10900` points at that memory; word 0 is a per-processor pending mask, words 4/5 the callback and its argument).
+  `gpu.cpp` now logs the scratch registers and the write-back memory when a wait is stuck.
+- Starting points for reading a frozen game: the stall report plus `thread apply all bt` (`/tmp/stallbt.sh`-style watcher: attach when `no frame for 10 s` appears), and
+  reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10908` next fence, `+10952` ring position, `+14916` buffer write position, `+14920` phase counter.

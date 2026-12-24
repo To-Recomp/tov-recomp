@@ -20,7 +20,7 @@ Not in the library: the USA Xbox 360 retail disc, the Japanese/European Switch e
 - The three region executables differ in about 6.2 MB of 6.2 MB bytes (encryption diffuses every block); what actually differs between regions is only known after decryption. [INFERENCE: same code base, region-specific data and build; unverified.]
 - Data layout, identical on the three: `*.svo` archives (`item`, `mg`, `string`, `ui`, `chara`, `btl`, `map`, `menu`, `ai`, `chat`, `common`, `effect`), `scenario.dat`, `snd/*.spb|*.se3|*.stp`, `movie/*.dat`. Measured with `tools/xiso.py diff`: the two Europe images list the same files and sizes. Against Japan:
   - Europe has `language/scenario_{us,uk,fr,de}.dat` and `language/string_dic_{us,uk,fr,de}.so` where Japan has a single `scenario.dat`.
-  - Europe sound files are `US_`-prefixed (English voices); Japan's `snd/` holds the full music and event set (`MUSIC.spb`, `STC_*.se3`, `DYC_*.se3`).
+  - Europe sound files are `US_`-prefixed (English voices; the game asks for them whenever `XGetGameRegion` is not 257 or 508, see docs/runtime.md); Japan's `snd/` holds the full music and event set (`MUSIC.spb`, `STC_*.se3`, `DYC_*.se3`).
   - The `*.svo` archives and `movie/*.dat` differ in size between the regions (region-specific data); Europe adds `$systemupdate/` and `nxeart`.
 
 ## PlayStation 3

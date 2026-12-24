@@ -89,12 +89,15 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx) {
 PPC_FUNC(__imp__MmFreePhysicalMemory) {}
 PPC_FUNC(__imp__MmGetPhysicalAddress) { Ret(ctx, ctx.r3.u32 & 0x1FFFFFFF); }
 PPC_FUNC(__imp__MmQueryAddressProtect) { Ret(ctx, 4); }  // PAGE_READWRITE
-// MmQueryStatistics(MM_STATISTICS*): length, then page counts; a console with 512 MiB.
+// MmQueryStatistics(MM_STATISTICS*): length, then page counts of a 512 MiB console (4 KiB pages). The title sees 256 MiB
+// available; the game compares that figure with the size of whole-file reads before allocating their buffer.
 PPC_FUNC(__imp__MmQueryStatistics) {
     const uint32_t p = ctx.r3.u32;
-    constexpr uint32_t total = 0x20000;  // 512 MiB in 4 KiB pages
-    Store32(p + 4, total);        // total physical pages
-    Store32(p + 8, total - 0x4000);  // available pages
+    Store32(p + 4, 0x20000);   // total physical pages
+    Store32(p + 8, 0x2000);    // kernel pages
+    Store32(p + 12, 0x10000);  // title available pages
+    Store32(p + 16, 0x1E000);  // title total pages
+    Store32(p + 20, 0xE000);   // title pages in use
     Ret(ctx, 0);
 }
 
@@ -121,10 +124,6 @@ PPC_FUNC(__imp__XamGetSystemVersion) { Ret(ctx, 0); }
 PPC_FUNC(__imp__NetDll_WSAStartup) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XamNotifyCreateListener) { Ret(ctx, 0x7000); }
 PPC_FUNC(__imp__XNotifyGetNext) { Ret(ctx, 0); }
-PPC_FUNC(__imp__XamUserGetSigninState) { Ret(ctx, 0); }  // not signed in
-PPC_FUNC(__imp__XamInputGetState) { Ret(ctx, 0x48F); }   // ERROR_DEVICE_NOT_CONNECTED
-PPC_FUNC(__imp__XamInputGetCapabilities) { Ret(ctx, 0x48F); }
-PPC_FUNC(__imp__XamInputSetState) { Ret(ctx, 0x48F); }
 PPC_FUNC(__imp__XamTaskShouldExit) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetModuleHandle) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetProcedureAddress) { Ret(ctx, 1); }  // STATUS: not found

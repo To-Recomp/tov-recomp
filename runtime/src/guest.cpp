@@ -1,4 +1,8 @@
 // Guest memory, image loading and guest-call plumbing. GPL v3, see ../../LICENSE.
+#include <vector>
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include "guest.h"
 
 #include <cstdarg>
@@ -49,6 +53,21 @@ bool MapGuestMemory() {
         return false;
     }
     g_base = static_cast<uint8_t*>(p);
+    // The 512 MiB of physical memory is visible at 0xA0000000, 0xC0000000 and 0xE0000000 (cached / write-combined / uncached
+    // views of the same pages): the game hands the GPU one view and reads or writes through another.
+    constexpr uint64_t kPhysical = 0x20000000ull;
+    const int fd = memfd_create("tov-physical", 0);
+    if (fd < 0 || ftruncate(fd, kPhysical) != 0) {
+        perror("physical memory backing");
+        return false;
+    }
+    for (uint64_t view : {0xA0000000ull, 0xC0000000ull, 0xE0000000ull}) {
+        if (mmap(g_base + view, kPhysical, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) {
+            perror("physical memory view");
+            return false;
+        }
+    }
+    close(fd);
     return true;
 }
 
@@ -112,13 +131,63 @@ bool LoadImage(const uint8_t* pe, size_t size) {
     return true;
 }
 
-uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4) {
-    constexpr uint32_t kStackSize = 0x100000;
-    thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
-    if (!t_stack) t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
-    const uint32_t stack = t_stack;
-    const uint32_t pcr = stack + kStackSize;  // thread block above the stack: r13 points here
-    Store32(pcr + 0x100, stack);              // convention used by the CRT startup: stack base at PCR+0x100 (to be verified)
+// KTHREAD+0x58 is a per-thread millisecond tick the guest spin-waits compare against their timeouts (the command-ring
+// space wait flushes the ring after 5000 of them). The kernel advances it for every thread; one host thread does it here.
+namespace {
+std::mutex g_kthread_mutex;
+std::vector<uint32_t> g_kthreads;
+
+void RegisterKThread(uint32_t kthread) {
+    static const bool started = [] {
+        std::thread([] {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+                std::lock_guard<std::mutex> lock(g_kthread_mutex);
+                for (uint32_t k : g_kthreads) Store32(k + 0x58, ms);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+    std::lock_guard<std::mutex> lock(g_kthread_mutex);
+    g_kthreads.push_back(kthread);
+}
+}  // namespace
+
+namespace {
+constexpr uint32_t kStackSize = 0x100000;
+thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
+thread_local uint32_t t_pcr = 0;
+
+// Creates the calling host thread's stack and thread block (PCR) on first use.
+void EnsureThreadBlock() {
+    if (t_pcr) return;
+    t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
+    const uint32_t pcr = t_stack + kStackSize;  // thread block above the stack: r13 points here
+    t_pcr = pcr;
+    // PCR+0x100 is the current KTHREAD; the guest reads the thread id at KTHREAD+0x14C (sub_82379DF0) to tell its threads apart.
+    static std::atomic<uint32_t> next_thread_id{1};
+    const uint32_t kthread = pcr + 0x1000;
+    Store32(pcr + 0x100, kthread);
+    Store32(kthread + 0x14C, next_thread_id++);
+    RegisterKThread(kthread);
+    Store32(pcr + 0x70, t_stack + kStackSize);  // stack base
+    Store32(pcr + 0x74, t_stack);               // stack limit
+}
+}  // namespace
+
+uint8_t* ThreadCpuByte() {
+    EnsureThreadBlock();
+    return Ptr<uint8_t>(t_pcr) + 268;  // processor number the thread runs on (PCR+0x10C)
+}
+void SetCurrentCpu(uint32_t cpu) { *ThreadCpuByte() = uint8_t(cpu); }
+
+uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
+    EnsureThreadBlock();
+    const uint32_t stack = t_stack, pcr = t_pcr;
+    if (cpu != kKeepCpu) Ptr<uint8_t>(pcr)[268] = uint8_t(cpu);
     PPCContext ctx{};
     ctx.r1.u64 = stack + kStackSize - 0x100;
     ctx.r13.u64 = pcr;
