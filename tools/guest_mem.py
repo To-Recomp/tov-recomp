@@ -5,6 +5,8 @@
   guest_mem.py floats A B [--min 0.05 --max 50]                list big-endian float32 words that changed between two snapshots
   guest_mem.py track SNAP... --min --max                       words whose float value moves the same way across 3+ snapshots
   guest_mem.py read PID ADDR [COUNT] [--f32|--u32]             print guest words live
+  guest_mem.py find PID TEXT [--range LO-HI] [--context N]    search live guest memory for TEXT as ASCII/Shift-JIS bytes and
+                                                              UTF-16 big-endian, print each hit with N bytes of context
 
 The guest space is a 4 GiB anonymous mapping `tov` makes at start-up (its first 0xA0000000 bytes show as one mapping in
 /proc/PID/maps); guest address X lives at base + X, big-endian.
@@ -111,6 +113,29 @@ def read(args):
         print(f"{addr + 4 * k:08x}  {struct.unpack('>I', w)[0]:08x}  {struct.unpack('>f', w)[0]:14.5f}")
 
 
+def find(args):
+    base = guest_base(args.pid)
+    lo, hi = parse_range(args.range)
+    forms = {"bytes": args.text.encode("utf-8"), "utf16be": args.text.encode("utf-16-be")}
+    step = 1 << 22
+    hits = 0
+    with open(f"/proc/{args.pid}/mem", "rb", buffering=0) as mem:
+        for off in range(lo, hi, step):
+            mem.seek(base + off)
+            try:
+                chunk = mem.read(min(step + 64, hi - off))
+            except OSError:
+                continue
+            for name, needle in forms.items():
+                at = chunk.find(needle)
+                while at >= 0 and at < step:
+                    a, b = max(0, at - args.context), at + len(needle) + args.context
+                    print(f"{off + at:08x} {name}: {chunk[a:b]!r}")
+                    hits += 1
+                    at = chunk.find(needle, at + 1)
+    print(f"{hits} hits", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -125,6 +150,9 @@ def main():
     p.add_argument("--limit", type=int, default=200); p.set_defaults(fn=track)
     p = sub.add_parser("read"); p.add_argument("pid", type=int); p.add_argument("addr")
     p.add_argument("count", type=int, nargs="?", default=1); p.set_defaults(fn=read)
+    p = sub.add_parser("find"); p.add_argument("pid", type=int); p.add_argument("text")
+    p.add_argument("--range", default="0x10000000-0x70000000"); p.add_argument("--context", type=int, default=32)
+    p.set_defaults(fn=find)
     args = ap.parse_args()
     args.fn(args)
 

@@ -14,6 +14,8 @@ address of the player, x360-jp field maps) and asks for screenshots.
                                             and tries other directions when it is stuck; stops on a map change (position jump)
   play_live.py goto X Z                     walk to a world position (learns which stick direction goes where)
   play_live.py seek SECONDS [X Z RADIUS]    random walk until the green action hint appears (stays within RADIUS of X,Z)
+  play_live.py hint BUTTONS COUNT SECONDS   hold a direction COUNT times for SECONDS each until the action hint shows (prints HINT or no hint)
+  play_live.py wait-field SECONDS           wait until the player position is readable (the first free roaming has started)
   play_live.py shot out.png [--crop X0,Y0,X1,Y1]   screenshot (640x360, or a crop at full size)
 
 Options before the command: --input FILE, --request FILE, --shots DIR (the directory TOV_SCREENSHOT writes to), --pid N.
@@ -144,6 +146,24 @@ class Game:
         pill = sum(1 for r, g, b in px if 88 <= r <= 125 and 118 <= g <= 150 and 40 <= b <= 75)  # the olive pill of the hint
         return pill > 1500
 
+    def hint(self, buttons, count, seconds):
+        """Hold `buttons` up to `count` times for `seconds` each, stopping as soon as the action hint is on screen."""
+        for _ in range(count):
+            self.hold(buttons, seconds)
+            time.sleep(0.2)
+            if self.prompt_visible():
+                return True
+        return False
+
+    def wait_field(self, seconds):
+        """The player's position words stay zero until the first field map is loaded."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if any(abs(v) > 1 for v in self.pos()):
+                return True
+            time.sleep(2)
+        return False
+
     def seek(self, seconds, around=None, radius=6000.0):
         """Random walk (optionally within `radius` of a point) until an action hint shows up; presses A on it."""
         import random
@@ -193,6 +213,8 @@ def main():
     p = sub.add_parser("walk"); p.add_argument("buttons"); p.add_argument("seconds", type=float)
     p = sub.add_parser("goto"); p.add_argument("x", type=float); p.add_argument("z", type=float); p.add_argument("--tol", type=float, default=350.0)
     p = sub.add_parser("seek"); p.add_argument("seconds", type=float); p.add_argument("area", type=float, nargs="*")
+    p = sub.add_parser("hint"); p.add_argument("buttons"); p.add_argument("count", type=int); p.add_argument("seconds", type=float)
+    p = sub.add_parser("wait-field"); p.add_argument("seconds", type=float)
     p = sub.add_parser("shot"); p.add_argument("out"); p.add_argument("--crop")
     a = ap.parse_args()
     g = Game(a)
@@ -208,6 +230,12 @@ def main():
         print("end", [round(v) for v in g.walk(a.buttons, a.seconds)])
     elif a.cmd == "goto":
         print("end", [round(v) for v in g.goto(a.x, a.z, tol=a.tol)])
+    elif a.cmd == "hint":
+        print("HINT" if g.hint(a.buttons, a.count, a.seconds) else "no hint", [round(v) for v in g.pos()])
+    elif a.cmd == "wait-field":
+        ok = g.wait_field(a.seconds)
+        print("field" if ok else "timeout")
+        sys.exit(0 if ok else 1)
     elif a.cmd == "seek":
         r = g.seek(a.seconds, tuple(a.area[:2]) if a.area else None, a.area[2] if len(a.area) > 2 else 6000.0)
         print("hint at", [round(v) for v in r] if r else None)
