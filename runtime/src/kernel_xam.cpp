@@ -254,9 +254,12 @@ IGNORE_UI(ExRegisterTitleTerminateNotification)
 IGNORE_UI(XamTaskCloseHandle)
 
 // ---- locale and hardware description
-// The game picks its sound and text files by region and language (the JP disc has StrConfig.stp, a US one US_StrConfig.stp).
-// The region is the XEX header's region flags (0xFD00 on the Japan/Korea disc); both can be set with --region and --language.
-namespace tov { uint32_t g_game_region = 0xFD00, g_language = 2; }  // 2 = X_LANGUAGE_JAPANESE
+// The game picks its text language and sound files from XGetGameRegion alone: its string dictionary (sub_821C3480) keeps the
+// Japanese text (index 0) only when the region is 257 (0x101) or 508 (0x1FC) and the English one (index 1) otherwise, and the
+// sound code then asks for the `US_` file names. The Japan disc has Japanese text for everything but only part of the English
+// text (the story events have it, the battle talk and the tutorials do not: empty balloons and windows), so the region of the
+// disc is what must be reported. Both values can be set with --region and --language.
+namespace tov { uint32_t g_game_region = 0x101, g_language = 2; }  // Japan; 2 = X_LANGUAGE_JAPANESE
 PPC_FUNC(__imp__XGetLanguage) { Ret(ctx, tov::g_language); }
 PPC_FUNC(__imp__XGetGameRegion) { Ret(ctx, tov::g_game_region); }
 PPC_FUNC(__imp__XGetAVPack) { Ret(ctx, 6); }         // HDMI

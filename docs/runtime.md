@@ -103,7 +103,8 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   talks again: press A once per line, then walk away.
 - Walkable space is narrow almost everywhere (invisible walls along lawns, curbs and balustrades): the Royal Quarter avenue is a corridor about 1000 units
   wide that ends in a wall at about (-17000, -7736, -39400) on purpose; the road that continues on screen is scenery. That wall was first taken for a bug.
-- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed:
+- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed; `tools/route_first_battle.sh` plays all of it from
+  a New Game (about 15 minutes; the part after the city-exit guard is run again when the first pass stays at the guard, which happened on every run):
   1. Plaza by the painter, along the harbour promenade and past the shop to the Wonder Reporter scene, up the big stairs (map change), the gate scene with the
      two knocked-out guards, free roaming on the avenue at about (-25250, -7096, -31620).
   2. The left path into the mansion's garden is a gap in the curb at z about -33160 on the brick strip: stand there and hold `lleft lup` for one second, then
@@ -113,14 +114,18 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   4. Inside: the staircase is at the right of the entrance hall (`ldown lright`, then `lright`, then `lup`); upstairs the walkway is a line from the landing
      (`lleft`) to its end, where "A Enter" opens the locked door (scene with Repede and the mage); then the "A Exit" hint at the foot of the hall, scene with
      the knights Adecor and Boccos, and the tutorial battle starts. The action hint (green pill at the bottom right) appears about a second after stopping.
-- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown. Open problem (issue 50): in the
-  intro of that fight only the first line ("Enough beating around the bush, I guess.") has text in its balloon and the knights show faces; every later balloon is an
-  empty shape and the knights' faces are blank. What a trace of such a frame shows (balloon pieces: `vs443f42`/`psbde159`, textures 02518000/0251a000/059b7000;
-  characters: `psedee70` with colour, `DXT5A` mask, toon ramp `00054000` and a small untiled 3D grading texture at physical address 0): the textures are all present and
-  decode correctly offline (skin, eyes, portraits, the 512x512x16 glyph volume whose slice 0 holds the Latin page), the glyph shader (`psb608f6`, `tfetch3D` with z = 1/32)
-  runs 18 times with the same five glyph quads (an outlined HP-style label), and **no glyph draw exists for the balloon text**: the game does not emit it in that
-  frame. So it is not a sampling error; look at what produces the strings (message tables, `string.svo`, async IO) rather than at the renderer. The title's idle
-  demo battle (a few minutes after the title) shows banners with text and faces fine.
+- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown.
+- **Language (issue 50, empty balloons and tutorial windows, and issue 46, the hint "STR_ VC700").** The game does not read `XGetLanguage` for its text. The
+  constructor of its string dictionary (`sub_821C3480`, the object at the global `0x82554580`, language index at offset 16) calls `XGetGameRegion` and keeps the
+  Japanese text (index 0) only for the values 257 (`0x101`) and 508 (`0x1FC`); anything else selects the English text (index 1) and, through `sub_82339070`, the `US_`
+  sound file names. The runtime used to report the XEX region flags (`0xFD00`), so the Japan disc ran in English. The Japan disc carries English text for the story
+  events but **not for the battle talk (`VA070_009` ...) and the tutorial windows**: their English slot is only the voice tag, so the English balloon is an empty shape
+  and the tutorial window is not shown at all (what the glyph conversion `sub_821518D8` and the layout `sub_821553E0` are handed, read with gdb: `"\t(VA070_009)"` and
+  nothing else). `XGetGameRegion` now returns 257 (`--region` overrides it): the whole game is in Japanese, the `US_` file names are not requested, the skit title on
+  the BACK hint is a real string. Dumping a message block from a running game: `tools/guest_mem.py find PID "Enough beating"` (the event script text of the fight sits at
+  `0x17cff000`, the battle talk table near `0x188b0000`; every entry has a Japanese and an English variant, `\x04(YUR)` is the speaker, `\t(VS02_010)` the voice).
+- Poking the language field of a running game (`/proc/PID/mem`, offset 16 of the object above, to 0) switched the tutorial window and its text to Japanese at once, which
+  is how the cause was confirmed; English remains the right choice for a European or American disc, whose region values differ.
 - BACK (the field map) freezes the game, see issue 49.
 
 ## Freezes (issue 49), what is known
