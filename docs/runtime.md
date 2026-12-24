@@ -85,6 +85,7 @@ mix as raw stereo float32 at 48 kHz), `TOV_XMA_DUMP=<dir>` (input buffers handed
 Controller: the first SDL gamepad is port 0 (standard layout, south = A). Without a gamepad the keyboard is the controller:
 arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
 
+Texture formats: the common 8-bit, 16-bit, 8888, DXT1-5, DXN and float formats, plus DXT3A and DXT5A (expanded to one 8-bit channel the shaders read as r, r, r, r); CTX1, DXT3A_AS_1_1_1_1, 8_A and 8_B are not supported and `[tov] texture format N ... not supported` names the first fetch that uses one (it is sampled as a placeholder).
 Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
 gamma, cube-map face conversion approximated, glslang is run as a subprocess.
 
@@ -112,18 +113,31 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   4. Inside: the staircase is at the right of the entrance hall (`ldown lright`, then `lright`, then `lup`); upstairs the walkway is a line from the landing
      (`lleft`) to its end, where "A Enter" opens the locked door (scene with Repede and the mage); then the "A Exit" hint at the foot of the hall, scene with
      the knights Adecor and Boccos, and the tutorial battle starts. The action hint (green pill at the bottom right) appears about a second after stopping.
-- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown. Open problems: the speech
-  balloons of the battle intro are empty (no text) and the knights' faces are blank at close range.
+- Battle (the tutorial fight, observed): the arena, Yuri, Adecor and Boccos render, the camera cuts work, a 10-damage hit is shown. Open problem (issue 50): in the
+  intro of that fight only the first line ("Enough beating around the bush, I guess.") has text in its balloon and the knights show faces; every later balloon is an
+  empty shape and the knights' faces are blank. What a trace of such a frame shows (balloon pieces: `vs443f42`/`psbde159`, textures 02518000/0251a000/059b7000;
+  characters: `psedee70` with colour, `DXT5A` mask, toon ramp `00054000` and a small untiled 3D grading texture at physical address 0): the textures are all present and
+  decode correctly offline (skin, eyes, portraits, the 512x512x16 glyph volume whose slice 0 holds the Latin page), the glyph shader (`psb608f6`, `tfetch3D` with z = 1/32)
+  runs 18 times with the same five glyph quads (an outlined HP-style label), and **no glyph draw exists for the balloon text**: the game does not emit it in that
+  frame. So it is not a sampling error; look at what produces the strings (message tables, `string.svo`, async IO) rather than at the renderer. The title's idle
+  demo battle (a few minutes after the title) shows banners with text and faces fine.
 - BACK (the field map) freezes the game, see issue 49.
 
 ## Freezes (issue 49), what is known
 
-- Only with screenshots requested while the game ran a heavy scene, never without: the game stops presenting frames for good. Stall report of such a freeze (clean run, `TOV_GPU_STALL_SECONDS`):
-  `CP idle, rptr == wptr`, the last fence the CP wrote is 0x3e1c7. Guest side (gdb, thread of the main loop inside `sub_820B02C8`, the command-buffer space wait):
-  it waits for the marker word at `*(dev+10896)+4` (0xaccbca16, phase bits 2) to reach phase 3 and a position of 0xaccf231c, the end of an indirect buffer that was
-  written but whose ring packet was never kicked (guest ring position `dev+10952` == the wptr register == 32745), and the last indirect buffer in guest memory ends with
-  marker writes of 0x3e227, 96 above what the GPU wrote. So the guest is waiting for the GPU while the GPU has nothing queued; whichever thread should have kicked the
-  pending buffer did not. Not found: why. Long stalls that end by themselves (minutes) are a different thing: the CP sat in WAIT_REG_MEM while `TOV_GPU_FENCELOG` or
-  `TOV_GPU_DUMP_RESOLVED` made it slow.
-- The stall report plus `thread apply all bt`, and reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10952` ring position, `+14916` buffer write position,
-  `+14920` phase counter, are the starting points.
+Two sorts. Both leave the guest waiting for the GPU while the command processor has nothing it can run.
+
+- With cadence screenshots (`TOV_SCREENSHOT_EVERY`) the game used to stop within minutes: the capture read the non-cached upload memory pixel by pixel (~290 ms) and
+  that is fixed (one burst read, ~17 ms); no freeze in 8 minutes of title and 35000 frames of route afterwards.
+- Without any capture it still happens, roughly once per 20-60 minutes of play and at random points (swap 1146 on the title, 14737, 51127, 62234 in different runs;
+  other runs go over 70000 swaps). Stall report: `CP idle, rptr == wptr`, last fence 0xa01 against a driver counter 70 or 96 higher, a few KB (title) to 155 KB (play) of
+  indirect-buffer content written past the last marker the GPU executed and never queued in the ring. The guest main thread sits in `sub_820B1298` (wait for a fence;
+  watchdog `sub_820B4A60` every iteration, which would call `sub_820B56E0` after 5 s without progress) called from the flush-and-fence function `sub_820B3F78`.
+  It only flushes when the fence it waits for is the newest one (`sub_820B1198`); an older fence relies on another thread having flushed. The helper thread
+  `sub_820CA8F8` (waits 30 ms on the event the GPU interrupt callback sets, and flushes through `sub_820B3F78` on timeout when `dev+10942 & 2`) is alive and idle.
+  Not found: why that flush is skipped. `TOV_GPU_DRAWS_FILE` is not the cause (froze with and without it).
+- One run froze in a third way: the CP was "executing" for 220 s and then stuck in `WAIT_REG_MEM` on the scratch write-back word (`0xad023000`, expected 0x10, found 0)
+  that the driver uses for its interrupt hand-shake (`dev+10900` points at that memory; word 0 is a per-processor pending mask, words 4/5 the callback and its argument).
+  `gpu.cpp` now logs the scratch registers and the write-back memory when a wait is stuck.
+- Starting points for reading a frozen game: the stall report plus `thread apply all bt` (`/tmp/stallbt.sh`-style watcher: attach when `no frame for 10 s` appears), and
+  reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10908` next fence, `+10952` ring position, `+14916` buffer write position, `+14920` phase counter.

@@ -14,9 +14,13 @@ namespace {
 using namespace xe::gpu;
 using xenos::TextureFormat;
 
+// Formats the host has no equivalent for are expanded on the CPU to 8-bit single-channel images (see ExpandBlocks).
+enum class Expand { kNone, kDxt3a, kDxt5a };
+
 struct FormatInfo {
     VkFormat vk;
     uint32_t bw, bh, bytes;
+    Expand expand = Expand::kNone;
 };
 
 bool Lookup(TextureFormat f, FormatInfo& i) {
@@ -33,6 +37,9 @@ bool Lookup(TextureFormat f, FormatInfo& i) {
         case TextureFormat::k_DXT2_3: i = {VK_FORMAT_BC2_UNORM_BLOCK, 4, 4, 16}; return true;
         case TextureFormat::k_DXT4_5: i = {VK_FORMAT_BC3_UNORM_BLOCK, 4, 4, 16}; return true;
         case TextureFormat::k_DXN: i = {VK_FORMAT_BC5_UNORM_BLOCK, 4, 4, 16}; return true;
+        // DXT3A: the 4-bit alpha half of a DXT2/3 block; DXT5A: the 8-bit alpha half of a DXT4/5 block (the BC4 layout). Both give one channel.
+        case TextureFormat::k_DXT3A: i = {VK_FORMAT_R8_UNORM, 4, 4, 8, Expand::kDxt3a}; return true;
+        case TextureFormat::k_DXT5A: i = {VK_FORMAT_R8_UNORM, 4, 4, 8, Expand::kDxt5a}; return true;
         case TextureFormat::k_16: i = {VK_FORMAT_R16_UNORM, 1, 1, 2}; return true;
         case TextureFormat::k_16_16: i = {VK_FORMAT_R16G16_UNORM, 1, 1, 4}; return true;
         case TextureFormat::k_16_16_16_16: i = {VK_FORMAT_R16G16B16A16_UNORM, 1, 1, 8}; return true;
@@ -81,6 +88,41 @@ bool Describe(const xenos::xe_gpu_texture_fetch_t& f, Geometry& g) {
     g.pitch_blocks = std::max((uint32_t(f.pitch) * 32) / g.fi.bw, (g.wb + align - 1) / align * align);
     g.height_blocks_aligned = (g.hb + align - 1) / align * align;
     return true;
+}
+
+// Replaces the 4x4 blocks of an untiled, endian-converted slice stack by plain 8-bit texels.
+std::vector<uint8_t> ExpandBlocks(Expand kind, const std::vector<uint8_t>& blocks, uint32_t width, uint32_t height, uint32_t depth, uint32_t wb, uint32_t hb) {
+    std::vector<uint8_t> out(size_t(width) * height * depth);
+    for (uint32_t z = 0; z < depth; ++z)
+        for (uint32_t by = 0; by < hb; ++by)
+            for (uint32_t bx = 0; bx < wb; ++bx) {
+                const uint8_t* b = blocks.data() + ((size_t(z) * hb + by) * wb + bx) * 8;
+                uint8_t texel[16];
+                if (kind == Expand::kDxt3a) {
+                    // Sixteen 4-bit values, row by row, the first texel of a row in the low nibble.
+                    for (int i = 0; i < 16; ++i) texel[i] = uint8_t(((b[i >> 1] >> ((i & 1) * 4)) & 0xF) * 17);
+                } else {
+                    // Two 8-bit endpoints and sixteen 3-bit indices (the alpha block of DXT5 / BC4).
+                    const unsigned a0 = b[0], a1 = b[1];
+                    unsigned pal[8] = {a0, a1};
+                    if (a0 > a1) {
+                        for (unsigned k = 1; k <= 6; ++k) pal[1 + k] = ((7 - k) * a0 + k * a1) / 7;
+                    } else {
+                        for (unsigned k = 1; k <= 4; ++k) pal[1 + k] = ((5 - k) * a0 + k * a1) / 5;
+                        pal[6] = 0;
+                        pal[7] = 255;
+                    }
+                    uint64_t bits = 0;
+                    for (int i = 0; i < 6; ++i) bits |= uint64_t(b[2 + i]) << (8 * i);
+                    for (int i = 0; i < 16; ++i) texel[i] = uint8_t(pal[(bits >> (3 * i)) & 7]);
+                }
+                for (uint32_t j = 0; j < 4; ++j)
+                    for (uint32_t i = 0; i < 4; ++i) {
+                        const uint32_t x = bx * 4 + i, y = by * 4 + j;
+                        if (x < width && y < height) out[(size_t(z) * height + y) * width + x] = texel[j * 4 + i];
+                    }
+            }
+    return out;
 }
 
 }  // namespace
@@ -141,6 +183,12 @@ bool DecodeTexture(const xenos::xe_gpu_texture_fetch_t& f, DecodedTexture& out) 
         }
     };
     swap_words(out.data.data(), out.data.size());
+    if (g.fi.expand != Expand::kNone) {
+        out.data = ExpandBlocks(g.fi.expand, out.data, g.width, g.height, g.depth, g.wb, g.hb);
+        out.block_width = out.block_height = 1;
+        out.bytes_per_block = 1;
+        out.replicate_r = true;
+    }
     return true;
 }
 

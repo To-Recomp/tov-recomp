@@ -15,6 +15,7 @@ struct DecodedTexture {
     uint32_t width = 0, height = 0, depth = 1;  // texels; depth is the slice count (3D) or face count (cube)
     uint32_t block_width = 1, block_height = 1, bytes_per_block = 4;
     bool cube = false, volume = false;
+    bool replicate_r = false;   // single-channel texture that the guest reads as (r, r, r, r)
     std::vector<uint8_t> data;  // linear blocks, rows tightly packed, slices after one another
 };
 

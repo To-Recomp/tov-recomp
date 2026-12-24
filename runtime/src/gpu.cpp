@@ -198,6 +198,13 @@ void ExecuteType3(Stream& s, uint32_t packet) {
                         s.ring ? "ring" : "indirect", s.pos);
                     for (int i = -12; i < 12; ++i)
                         Log("  [%d] %08x\n", i, Load32(s.base + 4 * (s.ring ? (s.pos + g_ring_dwords + i) % g_ring_dwords : s.pos + i)));
+                    // The driver's interrupt handshake lives in the scratch registers and their write-back words: show both sides.
+                    {
+                        const uint32_t sa = GpuAddr(g_regs[XE_GPU_REG_SCRATCH_ADDR]);
+                        Log("  scratch umsk %08x addr %08x regs 578..57d: %x %x %x %x %x %x; memory: %08x %08x %08x %08x %08x %08x\n", g_regs[XE_GPU_REG_SCRATCH_UMSK],
+                            g_regs[XE_GPU_REG_SCRATCH_ADDR], g_regs[0x578], g_regs[0x579], g_regs[0x57A], g_regs[0x57B], g_regs[0x57C], g_regs[0x57D], Load32(sa), Load32(sa + 4),
+                            Load32(sa + 8), Load32(sa + 12), Load32(sa + 16), Load32(sa + 20));
+                    }
                 }
                 std::this_thread::sleep_for(std::chrono::microseconds(wait >= 0x100 ? 1000 : 20));
             }

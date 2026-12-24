@@ -1015,13 +1015,14 @@ uint64_t HashGuest(uint32_t addr, uint32_t bytes) {
     return h;
 }
 
-VkComponentMapping SwizzleFor(uint32_t sw) {
-    auto m = [](uint32_t v) {
+// replicate_r: the image holds one channel, which every guest colour component reads.
+VkComponentMapping SwizzleFor(uint32_t sw, bool replicate_r = false) {
+    auto m = [replicate_r](uint32_t v) {
         switch (v) {
             case 0: return VK_COMPONENT_SWIZZLE_R;
-            case 1: return VK_COMPONENT_SWIZZLE_G;
-            case 2: return VK_COMPONENT_SWIZZLE_B;
-            case 3: return VK_COMPONENT_SWIZZLE_A;
+            case 1: return replicate_r ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_G;
+            case 2: return replicate_r ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_B;
+            case 3: return replicate_r ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_A;
             case 4: return VK_COMPONENT_SWIZZLE_ZERO;
             default: return VK_COMPONENT_SWIZZLE_ONE;
         }
@@ -1053,7 +1054,15 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
              f.size_2d.height, f.size_2d.stack_depth, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
     Texture& tex = g_textures[keybuf];
     const uint32_t bytes = TextureGuestBytes(f);
-    if (!bytes) return dummy_bound;
+    if (!bytes) {
+        static bool warned[64];
+        const unsigned fmt = unsigned(f.format);
+        if (fmt < 64 && !warned[fmt]) {
+            warned[fmt] = true;
+            fprintf(stderr, "[tov] texture format %u (fetch constant %u, 0x%08x) is not supported: sampled as the placeholder texture\n", fmt, fc, phys);
+        }
+        return dummy_bound;
+    }
     if (tex.checked_frame != g_frame_counter || !tex.image.valid()) {
         const uint64_t h = HashGuest(GpuAddr(phys), bytes);
         tex.checked_frame = g_frame_counter;
@@ -1074,7 +1083,7 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             const uint32_t layers = d.depth;
             tex.image = CreateImage(d.format, d.width, d.height, layers, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, volume,
                                     volume ? VK_IMAGE_VIEW_TYPE_3D : (d.cube ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D), VK_IMAGE_ASPECT_COLOR_BIT,
-                                    SwizzleFor(f.swizzle));
+                                    SwizzleFor(f.swizzle, d.replicate_r));
             VkDeviceSize off;
             uint8_t* dst = RingAlloc(d.data.size(), 16, &off);
             memcpy(dst, d.data.data(), d.data.size());
