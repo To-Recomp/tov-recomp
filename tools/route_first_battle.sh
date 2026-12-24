@@ -58,8 +58,9 @@ after_guard() {
   $P hold a 0.2; sleep 5
   for i in $(seq 1 24); do $P tap a >/dev/null; sleep 1.5; done
 }
-# The first pass usually stays at the city-exit guard (about y -2175); the second one, started from there, walked all the way
-# (seen on every run). Pass again until the player is inside the mansion (y above -1000).
+# The first pass stayed at the city-exit guard (about y -2175) on all three runs of Dec 24: on two of them a second pass,
+# started from there, walked on to the mansion; on the third the game was frozen (issue 49) and nothing helped. This script has
+# not been seen to run from start to end in one go. Pass again until the player is inside the mansion (y above -1000).
 for pass in 1 2 3; do
   after_guard
   y=$($P pos | tr -d '[],' | awk '{print int($2)}')

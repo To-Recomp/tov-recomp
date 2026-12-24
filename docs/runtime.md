@@ -103,8 +103,9 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   talks again: press A once per line, then walk away.
 - Walkable space is narrow almost everywhere (invisible walls along lawns, curbs and balustrades): the Royal Quarter avenue is a corridor about 1000 units
   wide that ends in a wall at about (-17000, -7736, -39400) on purpose; the road that continues on screen is scenery. That wall was first taken for a bug.
-- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed; `tools/route_first_battle.sh` plays all of it from
-  a New Game (about 15 minutes; the part after the city-exit guard is run again when the first pass stays at the guard, which happened on every run):
+- Route from the Zaphias fountain to the first battle (x360-jp, walkthrough "On Mordio's Trail"), each step observed; `tools/route_first_battle.sh` plays it from a New Game (about 15
+  minutes). It has not been seen to run through in one go: three runs stopped at the city-exit guard, two went on when the part after the guard was run again, one
+  was a real freeze (issue 49), so expect to steer the last steps with `play_live.py`:
   1. Plaza by the painter, along the harbour promenade and past the shop to the Wonder Reporter scene, up the big stairs (map change), the gate scene with the
      two knocked-out guards, free roaming on the avenue at about (-25250, -7096, -31620).
   2. The left path into the mansion's garden is a gap in the curb at z about -33160 on the brick strip: stand there and hold `lleft lup` for one second, then
