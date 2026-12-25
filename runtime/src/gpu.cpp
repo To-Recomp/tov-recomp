@@ -347,7 +347,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
             Log("INTERRUPT mask 0x%x fn 0x%08x scratch regs 578=%x 57c=%x 57d=%x umsk=%x addr=%x\n", mask, g_interrupt_fn, g_regs[0x578], g_regs[0x57C], g_regs[0x57D], g_regs[XE_GPU_REG_SCRATCH_UMSK], g_regs[XE_GPU_REG_SCRATCH_ADDR]);
             for (int n = 0; n < 6; ++n)
                 if ((mask & (1u << n)) && g_interrupt_fn) {
-                    if (PPCFunc* fn = FunctionAt(g_interrupt_fn)) CallGuest(fn, 1, g_interrupt_user, n);
+                    if (PPCFunc* fn = FunctionAt(g_interrupt_fn)) RunInterrupt(fn, 1, g_interrupt_user, n);
                 }
         } break;
         case xenos::PM4_XE_SWAP: {
@@ -477,6 +477,7 @@ void Start() {
                         g_last_fence_addr.load(), g_last_fence_value.load(), g_last_ib.load(), Load32(GpuAddr(0x0d022000)), Load32(GpuAddr(0x0d022004)), g_dropped_packets.load());
                 if (still == stall_s) {
                     PrintBlockedWaits(2.0);
+                    PrintJournal(96);
                     const uint32_t pos = g_history_pos.load();
                     for (uint32_t i = pos > 48 ? pos - 48 : 0; i < pos; ++i) {
                         const HistoryEntry& e = g_history[i % 256];

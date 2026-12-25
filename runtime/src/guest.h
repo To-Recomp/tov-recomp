@@ -46,11 +46,15 @@ void SignalEventHandle(uint32_t handle);
 // keeps the thread's current one (0 for a thread that never had one).
 constexpr uint32_t kKeepCpu = ~0u;
 uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0, uint32_t cpu = kKeepCpu);
+// Delivers an interrupt: runs the guest handler on the calling host thread as processor `cpu`, one handler at a time per processor
+// (the console serialises the interrupts of a processor; the title's handlers rely on it).
+uint32_t RunInterrupt(PPCFunc* fn, uint32_t source, uint32_t user_data, uint32_t cpu);
 // Moves the calling host thread to a processor number (KeSetAffinityThread on itself).
 void SetCurrentCpu(uint32_t cpu);
 // The byte holding the calling thread's processor number; another thread may write it to move this one (KeSetAffinityThread).
 uint8_t* ThreadCpuByte();
-void PrintBlockedWaits(double min_seconds);  // guest threads blocked in a kernel wait, for the GPU stall report
+void PrintBlockedWaits(double min_seconds);  // guest threads blocked in a kernel wait, with the state of what they wait on, for the GPU stall report
+void PrintJournal(uint32_t count);           // the last signal and wait operations, oldest first
 // Recompiled function at a guest address, or nullptr.
 PPCFunc* FunctionAt(uint32_t guest);
 

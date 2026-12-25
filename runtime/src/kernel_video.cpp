@@ -102,7 +102,7 @@ PPC_FUNC(__imp__VdSetGraphicsInterruptCallback) {
         if (!fn) return;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::microseconds(16667));
-            CallGuest(fn, 0, g_interrupt_user, 2);  // source 0 = vertical blank, delivered on CPU 2 like the console does
+            RunInterrupt(fn, 0, g_interrupt_user, 2);  // source 0 = vertical blank, delivered on CPU 2 like the console does
         }
     }).detach();
 }

@@ -32,14 +32,38 @@ struct KObject {
     uint32_t guest_object = 0;
 };
 
+// Journal of the signal and wait operations, printed by the stall report (TOV_GPU_STALL_SECONDS): who signalled which object last, and which
+// waits started without finishing. Entries are written without a lock (a torn entry in a debug print is acceptable).
+struct JournalEntry { uint32_t seq, obj, lr, extra; uint8_t thread; char op; };
+constexpr uint32_t kJournalSize = 1024;
+JournalEntry g_journal[kJournalSize];
+std::atomic<uint32_t> g_journal_pos{0};
+std::atomic<uint32_t> g_thread_count{0};
+thread_local uint32_t t_thread_index = ~0u;
+uint32_t ThreadIndex() {
+    if (t_thread_index == ~0u) t_thread_index = g_thread_count++;
+    return t_thread_index;
+}
+// op: 'S' event set (extra = previous state), 'R' semaphore release (extra = count added), 'W' wait begins, 'D' wait done (extra = status),
+// 'T' thread finished
+void Journal(char op, uint32_t obj, uint32_t lr, uint32_t extra = 0) {
+    const uint32_t seq = g_journal_pos++;
+    JournalEntry& e = g_journal[seq % kJournalSize];
+    e = {seq, obj, lr, extra, uint8_t(ThreadIndex()), op};
+}
+// The guest threads by creation order, for the report.
+struct ThreadInfo { uint32_t index, startup, routine; };
+std::mutex g_threads_mutex;
+std::vector<ThreadInfo> g_threads;
+
 // The waits that are blocking right now, for the stall report (TOV_GPU_STALL_SECONDS): what the thread waits on and from which guest address.
-struct BlockedWait { uint32_t what, lr; const char* api; std::chrono::steady_clock::time_point since; };
+struct BlockedWait { uint32_t what, lr; const char* api; std::chrono::steady_clock::time_point since; uint32_t count, any, thread; };
 std::mutex g_blocked_mutex;
 std::map<std::thread::id, BlockedWait> g_blocked;
 struct BlockedScope {
-    BlockedScope(uint32_t what, uint32_t lr, const char* api) {
+    BlockedScope(uint32_t what, uint32_t lr, const char* api, uint32_t count = 0, uint32_t any = 0) {
         std::lock_guard<std::mutex> lock(g_blocked_mutex);
-        g_blocked[std::this_thread::get_id()] = {what, lr, api, std::chrono::steady_clock::now()};
+        g_blocked[std::this_thread::get_id()] = {what, lr, api, std::chrono::steady_clock::now(), count, any, ThreadIndex()};
     }
     ~BlockedScope() {
         std::lock_guard<std::mutex> lock(g_blocked_mutex);
@@ -162,6 +186,7 @@ void SignalEventHandle(uint32_t handle) {
     auto o = Find(handle);
     if (!o) return;
     { std::lock_guard<std::mutex> lock(o->m); o->signaled = true; }
+    Journal('S', handle, 0, 2);
     o->cv.notify_all();
 }
 }  // namespace tov
@@ -173,6 +198,7 @@ PPC_FUNC(__imp__NtSetEvent) {
     {
         std::lock_guard<std::mutex> lock(o->m);
         if (ctx.r4.u32) Store32(ctx.r4.u32, o->signaled);
+        tov::Journal('S', ctx.r3.u32, uint32_t(ctx.lr), o->signaled);
         o->signaled = true;
     }
     o->cv.notify_all();
@@ -188,13 +214,14 @@ PPC_FUNC(__imp__KeSetEvent) {
     if (!tov::IsHandleObject(ctx.r3.u32)) {
         std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
         const int32_t previous = tov::Signal(ctx.r3.u32);
+        tov::Journal('S', ctx.r3.u32, uint32_t(ctx.lr), uint32_t(previous));
         Store32(ctx.r3.u32 + 4, 1);
         tov::g_disp_cv.notify_all();
         return Ret(ctx, uint32_t(previous));
     }
     auto o = FromGuestObject(ctx.r3.u32);
     if (o) {
-        { std::lock_guard<std::mutex> lock(o->m); o->signaled = true; }
+        { std::lock_guard<std::mutex> lock(o->m); tov::Journal('S', ctx.r3.u32, uint32_t(ctx.lr), o->signaled); o->signaled = true; }
         o->cv.notify_all();
     }
     Ret(ctx, 0);
@@ -231,6 +258,7 @@ PPC_FUNC(__imp__NtReleaseSemaphore) {
     {
         std::lock_guard<std::mutex> lock(o->m);
         if (ctx.r5.u32) Store32(ctx.r5.u32, o->count);
+        tov::Journal('R', ctx.r3.u32, uint32_t(ctx.lr), ctx.r4.u32);
         o->count += static_cast<int32_t>(ctx.r4.u32);
     }
     o->cv.notify_all();
@@ -256,17 +284,23 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx) {
     if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
     tov::Log("NtWait 0x%x timeout=%u lr 0x%llx\n", ctx.r3.u32, ctx.r6.u32, (unsigned long long)ctx.lr);
     tov::BlockedScope blocked(ctx.r3.u32, uint32_t(ctx.lr), ctx.r6.u32 ? "NtWait (timed)" : "NtWait");
-    Ret(ctx, tov::Wait(*o, ctx.r6.u32));
+    tov::Journal('W', ctx.r3.u32, uint32_t(ctx.lr));
+    const uint32_t status = tov::Wait(*o, ctx.r6.u32);
+    tov::Journal('D', ctx.r3.u32, uint32_t(ctx.lr), status);
+    Ret(ctx, status);
 }
 
 // KeWaitForSingleObject(object*, reason, mode, alertable, timeout*)
 PPC_FUNC(__imp__KeWaitForSingleObject) {
     tov::Log("KeWait 0x%x timeout=0x%x lr 0x%llx\n", ctx.r3.u32, ctx.r7.u32, (unsigned long long)ctx.lr);
     tov::BlockedScope blocked(ctx.r3.u32, uint32_t(ctx.lr), ctx.r7.u32 ? "KeWait (timed)" : "KeWait");
-    if (!tov::IsHandleObject(ctx.r3.u32)) return Ret(ctx, tov::WaitDispatcher(ctx.r3.u32, ctx.r7.u32));
-    auto o = FromGuestObject(ctx.r3.u32);
-    if (!o) return Ret(ctx, tov::kStatusInvalidHandle);
-    Ret(ctx, tov::Wait(*o, ctx.r7.u32));
+    tov::Journal('W', ctx.r3.u32, uint32_t(ctx.lr));
+    uint32_t status;
+    if (!tov::IsHandleObject(ctx.r3.u32)) status = tov::WaitDispatcher(ctx.r3.u32, ctx.r7.u32);
+    else if (auto o = FromGuestObject(ctx.r3.u32)) status = tov::Wait(*o, ctx.r7.u32);
+    else status = tov::kStatusInvalidHandle;
+    tov::Journal('D', ctx.r3.u32, uint32_t(ctx.lr), status);
+    Ret(ctx, status);
 }
 
 // ObReferenceObjectByHandle(handle, object type, void** object)
@@ -282,6 +316,7 @@ PPC_FUNC(__imp__ObReferenceObject) { Ret(ctx, 0); }
 static thread_local KObject* t_self = nullptr;
 
 static void FinishThread(KObject* o, uint32_t code) {
+    tov::Journal('T', 0, 0, code);
     { std::lock_guard<std::mutex> lock(o->m); o->exit_code = code; o->finished = true; }
     o->cv.notify_all();
 }
@@ -303,6 +338,8 @@ PPC_FUNC(__imp__ExCreateThread) {
             raw->cv.wait(lock, [&] { return !raw->suspended; });
         }
         t_self = raw;
+        tov::t_thread_index = tov::g_thread_count++;
+        { std::lock_guard<std::mutex> lock(tov::g_threads_mutex); tov::g_threads.push_back({tov::t_thread_index, startup, routine}); }
         *tov::ThreadCpuByte() = uint8_t(raw->cpu);
         raw->cpu_byte = tov::ThreadCpuByte();
         tov::Log("guest thread starts at 0x%08x routine 0x%08x\n", startup, routine);
@@ -380,6 +417,7 @@ PPC_FUNC(__imp__KeInitializeSemaphore) {
 PPC_FUNC(__imp__KeReleaseSemaphore) {
     std::lock_guard<std::mutex> lock(tov::g_disp_mutex);
     const int32_t previous = tov::Signal(ctx.r3.u32);
+    tov::Journal('R', ctx.r3.u32, uint32_t(ctx.lr), ctx.r5.u32);
     Store32(ctx.r3.u32 + 4, uint32_t(previous + int32_t(ctx.r5.u32)));
     tov::g_disp_cv.notify_all();
     Ret(ctx, uint32_t(previous));
@@ -387,7 +425,13 @@ PPC_FUNC(__imp__KeReleaseSemaphore) {
 // KeWaitForMultipleObjects(count, objects**, wait type (0 all, 1 any), reason, mode, alertable, timeout*, wait block*)
 PPC_FUNC(__imp__KeWaitForMultipleObjects) {
     const uint32_t count = ctx.r3.u32, list = ctx.r4.u32, any = ctx.r5.u32 == 1, timeout = ctx.r9.u32;
-    tov::BlockedScope blocked(list, uint32_t(ctx.lr), "KeWaitForMultipleObjects");
+    tov::BlockedScope blocked(list, uint32_t(ctx.lr), "KeWaitForMultipleObjects", count, any);
+    tov::Journal('W', list, uint32_t(ctx.lr), count);
+    struct Done {
+        PPCContext& ctx;
+        uint32_t list;
+        ~Done() { tov::Journal('D', list, uint32_t(ctx.lr), ctx.r3.u32); }
+    } done{ctx, list};
     bool mixed = false;
     for (uint32_t i = 0; i < count; ++i) mixed |= tov::IsHandleObject(Load32(list + 4 * i));
     if (mixed) {
@@ -456,13 +500,55 @@ PPC_FUNC(__imp__KeWaitForMultipleObjects) {
 }
 
 namespace tov {
-// Prints the waits that have been blocking for at least `min_seconds`, one line each.
+namespace {
+// One line for an object a thread waits on: its kind and state.
+void PrintHandleState(uint32_t obj, const std::shared_ptr<KObject>& o) {
+    if (!o) { fprintf(stderr, "[tov]       0x%08x handle object, handle gone\n", obj); return; }
+    std::lock_guard<std::mutex> lock(o->m);
+    fprintf(stderr, "[tov]       0x%08x handle object: %s signaled %d count %d finished %d\n", obj,
+            o->kind == KObject::Event ? "event" : o->kind == KObject::Semaphore ? "semaphore" : "thread", int(o->signaled), o->count, int(o->finished));
+}
+void PrintObjectState(uint32_t obj) {
+    if (IsHandleObject(obj)) {
+        PrintHandleState(obj, ::FromGuestObject(obj));
+    } else {
+        fprintf(stderr, "[tov]       0x%08x dispatcher type %u signal %d\n", obj, unsigned(Ptr<uint8_t>(obj)[0]), Signal(obj));
+    }
+}
+}  // namespace
+
+// Prints the waits that have been blocking for at least `min_seconds`, with the state of what they wait on, then the guest threads.
 void PrintBlockedWaits(double min_seconds) {
-    std::lock_guard<std::mutex> lock(g_blocked_mutex);
-    const auto now = std::chrono::steady_clock::now();
-    for (const auto& [tid, w] : g_blocked) {
-        const double s = std::chrono::duration<double>(now - w.since).count();
-        if (s >= min_seconds) fprintf(stderr, "[tov]   blocked %.0f s: %s on 0x%08x from guest 0x%08x\n", s, w.api, w.what, w.lr);
+    {
+        std::lock_guard<std::mutex> lock(g_blocked_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto& [tid, w] : g_blocked) {
+            const double s = std::chrono::duration<double>(now - w.since).count();
+            if (s < min_seconds) continue;
+            fprintf(stderr, "[tov]   blocked %.0f s: thread %u %s on 0x%08x from guest 0x%08x\n", s, w.thread, w.api, w.what, w.lr);
+            if (w.count) {
+                fprintf(stderr, "[tov]     waits for %s of %u objects\n", w.any ? "any" : "all", w.count);
+                for (uint32_t i = 0; i < w.count; ++i) PrintObjectState(Load32(w.what + 4 * i));
+            } else {
+                // NtWait takes a handle, KeWait an object address
+                if (w.api[0] == 'N') PrintHandleState(w.what, Find(w.what));
+                else PrintObjectState(w.what);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_threads_mutex);
+    for (const ThreadInfo& t : g_threads) fprintf(stderr, "[tov]   thread %u: xapi 0x%08x routine 0x%08x\n", t.index, t.startup, t.routine);
+}
+
+// The last `count` journal entries, oldest first.
+void PrintJournal(uint32_t count) {
+    const uint32_t pos = g_journal_pos.load();
+    const uint32_t first = pos > count ? pos - count : 0;
+    fprintf(stderr, "[tov]   signal journal (%u operations so far): op S set, R release, W wait, D wait done, T thread end\n", pos);
+    for (uint32_t i = first; i < pos; ++i) {
+        const JournalEntry e = g_journal[i % kJournalSize];
+        if (e.seq != i) continue;
+        fprintf(stderr, "[tov]   #%u t%u %c 0x%08x lr 0x%08x %u\n", e.seq, unsigned(e.thread), e.op, e.obj, e.lr, e.extra);
     }
 }
 }  // namespace tov

@@ -129,21 +129,46 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   is how the cause was confirmed; English remains the right choice for a European or American disc, whose region values differ.
 - BACK (the field map) freezes the game, see issue 49.
 
-## Freezes (issue 49), what is known
+## Battle models: faces of the knights (issue 50), what is known
 
-Two sorts. Both leave the guest waiting for the GPU while the command processor has nothing it can run.
+At the first battle Boccos in his hurt pose (closed eyes, mouth) is drawn complete, Yuri is complete, but the standing knight Adecor has skin without iris, brows or nose
+(a white eye highlight and the mouth are there). The same character pixel shader (`ps edee7017206c0d2b`) draws all of them. Per character the face parts are separate draws
+(`TOV_GPU_TRACE`, `[drawtex]` lines): fetch constant 0 a DXT1 colour texture (eye, brow, ear ...), fetch constant 1 a DXT5A mask of the same size (grey 0.5 background, black
+features, white highlights), 8: the 256x96 toon ramp; cull 2, blend on, depth test and write on, function LESS_EQUAL. All of that renders correctly for Yuri.
+Ruled out so far: DXT5A decoding (`gpu_texture.cpp`, replicated to r, r, r, r as the fetch swizzle `688` expects), the swizzles, and polygon offset: the title does program
+`PA_SU_POLY_OFFSET_*` (615 of 625 draws of a frame, always scale 0 and offset 2^-24, i.e. one float24 step), so the renderer now sets it per draw as a dynamic depth bias
+(`renderer.cpp`, constant factor = ceil(|offset| * 2^21) * 8 float32 steps, slope = scale / 16, front face preferred as in Xenia), but the knights' faces look the same, so it is
+not what hides the iris. Not tried yet: dumping the pixel shader of those draws (`TOV_GPU_DUMP`) and bisecting the draws of a frame with `TOV_GPU_DRAWS_FILE`
+on the scene of the knights' close-ups (reach it with `tools/route_first_battle.sh`).
 
-- With cadence screenshots (`TOV_SCREENSHOT_EVERY`) the game used to stop within minutes: the capture read the non-cached upload memory pixel by pixel (~290 ms) and
-  that is fixed (one burst read, ~17 ms); no freeze in 8 minutes of title and 35000 frames of route afterwards.
-- Without any capture it still happens, roughly once per 20-60 minutes of play and at random points (swap 1146 on the title, 14737, 51127, 62234 in different runs;
-  other runs go over 70000 swaps). Stall report: `CP idle, rptr == wptr`, last fence 0xa01 against a driver counter 70 or 96 higher, a few KB (title) to 155 KB (play) of
-  indirect-buffer content written past the last marker the GPU executed and never queued in the ring. The guest main thread sits in `sub_820B1298` (wait for a fence;
-  watchdog `sub_820B4A60` every iteration, which would call `sub_820B56E0` after 5 s without progress) called from the flush-and-fence function `sub_820B3F78`.
-  It only flushes when the fence it waits for is the newest one (`sub_820B1198`); an older fence relies on another thread having flushed. The helper thread
-  `sub_820CA8F8` (waits 30 ms on the event the GPU interrupt callback sets, and flushes through `sub_820B3F78` on timeout when `dev+10942 & 2`) is alive and idle.
-  Not found: why that flush is skipped. `TOV_GPU_DRAWS_FILE` is not the cause (froze with and without it).
-- One run froze in a third way: the CP was "executing" for 220 s and then stuck in `WAIT_REG_MEM` on the scratch write-back word (`0xad023000`, expected 0x10, found 0)
-  that the driver uses for its interrupt hand-shake (`dev+10900` points at that memory; word 0 is a per-processor pending mask, words 4/5 the callback and its argument).
-  `gpu.cpp` now logs the scratch registers and the write-back memory when a wait is stuck.
-- Starting points for reading a frozen game: the stall report plus `thread apply all bt` (`/tmp/stallbt.sh`-style watcher: attach when `no frame for 10 s` appears), and
-  reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10908` next fence, `+10952` ring position, `+14916` buffer write position, `+14920` phase counter.
+## Freezes (issue 49)
+
+Cause found (the freezes of 2026-12 and earlier): the title shares state with its graphics interrupt handler through **spin locks**, and `Kf/KeAcquireSpinLock*` were
+no-ops. The handler `sub_820B1580` runs on the command-processor thread (source 1, once per `PM4_INTERRUPT`) and on the 60 Hz vertical-blank thread (source 0). Its source-1
+branch calls the callback the driver left in the write-back block (`dev+10900` = `0xad023000`: word 0 is a per-processor *pending mask*, words 4/5 the callback and its
+argument) and then clears its processor's bit in that mask under `KeAcquireSpinLockAtRaisedIrql(dev+10904)`. The thread side sets the bit under the same lock. Without a
+lock the read-modify-write of the two sides sometimes overlapped, a bit stayed set (`0xad023000` read `0x10`: processor 4) or the callback state was lost, and the driver
+then waited for an acknowledgement that never came: the guest game thread spins in `sub_820B1298` ("wait for fence", D3D's "The GPU is hung!" report every 5 s) while the
+command processor is idle with `rptr == wptr`. Fixes: spin locks are real locks keyed by the guest address (`kernel_misc.cpp`) and the handler is run one at a time per
+processor (`RunInterrupt`, `guest.cpp`; the vertical-blank and the command-processor threads used to run it concurrently on the same processor).
+
+Checked and not the cause: the guest's `sync`/`lwsync`/`eieio` (the recompiler emits nothing for them; the 8 `sync` of the title are in L2-locking code around `sub_820C99E0`
+and the GPU library, none in the job system), the kernel waits and signals (the stall report shows every worker blocked on an unsignalled job queue, which is normal
+when the game thread is the one waiting), polygon offset (see below), and the capture path (`TOV_SCREENSHOT_EVERY`, fixed earlier: one burst read of the upload memory).
+
+Evidence kept: before the fix a stalled game showed `[dev+10900]` word 0 = `0x10` with no interrupt in flight, the D3D swap queue full (`dev+21624` head 0, `dev+21628` tail 6,
+`dev+16560` swap calls 6 ahead of the GPU's swap count), and `The GPU is hung!` with CPU fence ahead of GPU fence. After the fix one route run to the first battle plus the time spent in the battle intro ran 100000 swaps without a stall (earlier builds stopped after 2000 to 60000 swaps,
+on average about 40000): a limited sample, report a stall if you see one.
+
+Seen from the other side earlier: one run had the command processor stuck in `WAIT_REG_MEM` on that same word (`0xad023000`, expected 0x10, found 0); `gpu.cpp` logs the
+scratch registers and the write-back memory when a wait is stuck.
+
+What the stall report prints now (`TOV_GPU_STALL_SECONDS`, once): the guest threads blocked in a kernel wait for 2 s or more with the state of the object they wait on
+(event signalled, semaphore count, dispatcher signal), the guest threads (index, xapi, routine), the last 96 signal and wait operations
+(`S` event set, `R` semaphore release, `W` wait begins, `D` wait done with its status, `T` thread end; thread index, object, guest address of the call), and the last 48
+command-processor events. A wait that is not in the journal's `D` list is still blocked. The signal journal alone did not show a lost wake-up: the idle workers wait for jobs
+nobody posts because the game thread is the one blocked, so use the backtraces below as well.
+
+- Starting points for reading a frozen game: the stall report plus `gdb -p PID -batch -ex 'thread apply all bt 14'` (attach when `no frame for 10 s` appears; the game stays
+  alive, so read its memory with `tools/guest_mem.py read/find`), and reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10900` interrupt hand-shake block,
+  `+10908` next fence, `+10952` ring position, `+16560` swap calls, `+21624`/`+21628` swap queue head/tail. `tools/guest_mem.py find PID --word 0x1005F580` finds pointers.

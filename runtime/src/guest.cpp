@@ -184,6 +184,12 @@ uint8_t* ThreadCpuByte() {
 }
 void SetCurrentCpu(uint32_t cpu) { *ThreadCpuByte() = uint8_t(cpu); }
 
+uint32_t RunInterrupt(PPCFunc* fn, uint32_t source, uint32_t user_data, uint32_t cpu) {
+    static std::mutex per_cpu[8];
+    std::lock_guard<std::mutex> lock(per_cpu[cpu & 7]);
+    return CallGuest(fn, source, user_data, cpu);
+}
+
 uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
     EnsureThreadBlock();
     const uint32_t stack = t_stack, pcr = t_pcr;

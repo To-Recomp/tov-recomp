@@ -7,6 +7,7 @@
   guest_mem.py read PID ADDR [COUNT] [--f32|--u32]             print guest words live
   guest_mem.py find PID TEXT [--range LO-HI] [--context N]    search live guest memory for TEXT as ASCII/Shift-JIS bytes and
                                                               UTF-16 big-endian, print each hit with N bytes of context
+  guest_mem.py find PID --word 0x0D02203C [--range LO-HI]     search for a 32-bit big-endian word (a pointer, say), 4-byte aligned
 
 The guest space is a 4 GiB anonymous mapping `tov` makes at start-up (its first 0xA0000000 bytes show as one mapping in
 /proc/PID/maps); guest address X lives at base + X, big-endian.
@@ -116,7 +117,12 @@ def read(args):
 def find(args):
     base = guest_base(args.pid)
     lo, hi = parse_range(args.range)
-    forms = {"bytes": args.text.encode("utf-8"), "utf16be": args.text.encode("utf-16-be")}
+    if args.word is not None:
+        forms = {"word": struct.pack(">I", int(args.word, 0))}
+    elif args.text is not None:
+        forms = {"bytes": args.text.encode("utf-8"), "utf16be": args.text.encode("utf-16-be")}
+    else:
+        sys.exit("find: give TEXT or --word")
     step = 1 << 22
     hits = 0
     with open(f"/proc/{args.pid}/mem", "rb", buffering=0) as mem:
@@ -129,6 +135,9 @@ def find(args):
             for name, needle in forms.items():
                 at = chunk.find(needle)
                 while at >= 0 and at < step:
+                    if name == "word" and (off + at) % 4:
+                        at = chunk.find(needle, at + 1)
+                        continue
                     a, b = max(0, at - args.context), at + len(needle) + args.context
                     print(f"{off + at:08x} {name}: {chunk[a:b]!r}")
                     hits += 1
@@ -150,7 +159,7 @@ def main():
     p.add_argument("--limit", type=int, default=200); p.set_defaults(fn=track)
     p = sub.add_parser("read"); p.add_argument("pid", type=int); p.add_argument("addr")
     p.add_argument("count", type=int, nargs="?", default=1); p.set_defaults(fn=read)
-    p = sub.add_parser("find"); p.add_argument("pid", type=int); p.add_argument("text")
+    p = sub.add_parser("find"); p.add_argument("pid", type=int); p.add_argument("text", nargs="?"); p.add_argument("--word")
     p.add_argument("--range", default="0x10000000-0x70000000"); p.add_argument("--context", type=int, default=32)
     p.set_defaults(fn=find)
     args = ap.parse_args()
