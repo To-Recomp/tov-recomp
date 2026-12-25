@@ -34,6 +34,7 @@ The recompiled game runs on the host: CRT start, thread creation, the D3D initia
 - Xenos GPU: ring buffer and PM4 command processing, shader translation, a rendering backend (ticket #26). The game cannot show a frame before this exists.
 - Audio (XMA decoding, the XAudio render driver) and input (XInput state is reported as not connected).
 - About 120 of the 189 imports are still weak stubs that return 0; the user, content (save) and network functions among them.
+- `XMsgStartIORequest` implements XAM's XGI app (0xFB) as always-successful (the title sends presence contexts, message 0xB0006, with no Live account), completing an XOVERLAPPED at once when given one; other apps answer ERROR_NOT_FOUND. Ordinal 0x1DF (`KiApcNormalRoutineNop` in the tables) is a no-op: the title hands it the ME_INIT packet it builds at device start-up and writes the packet to the ring itself. Both log under `TOV_LOG`; a title that sends another XGI message (achievements 0xB0008, sessions 0xB0010...) will show it there.
 - Only x360-jp has been run. Europe and the undub use the same pipeline and have not been built.
 
 ## GPU path (Vulkan)

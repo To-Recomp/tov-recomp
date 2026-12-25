@@ -54,6 +54,14 @@ PPC_FUNC(__imp__VdSetDisplayMode) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdPersistDisplay) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { Ret(ctx, 0); }
 PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) {}
+// Ordinal 0x1DF, named KiApcNormalRoutineNop in the export tables, sits among the Vd* exports. The title calls it once, while it
+// initialises the graphics device (sub_820B1580's caller, right after VdSetSystemCommandBufferGpuIdentifierAddress), with the address of a
+// 19-dword PM4 ME_INIT packet it has just built on its stack and the dword count; it ignores the result and writes the same packet to
+// the ring itself. The command processor here takes nothing from ME_INIT, so there is nothing to do.
+PPC_FUNC(__imp__KiApcNormalRoutineNop) {
+    Log("ordinal 0x1DF (KiApcNormalRoutineNop) packet 0x%08x dwords %u: ignored\n", ctx.r3.u32, ctx.r4.u32);
+    Ret(ctx, 0);
+}
 PPC_FUNC(__imp__VdInitializeRingBuffer) {
     Log("VdInitializeRingBuffer base 0x%08x log2size %u\n", ctx.r3.u32, ctx.r4.u32);
     gpu::InitializeRingBuffer(0xA0000000u | (ctx.r3.u32 & 0x1FFFFFFF), ctx.r4.u32);

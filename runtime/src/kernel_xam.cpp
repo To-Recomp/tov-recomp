@@ -242,6 +242,18 @@ PPC_FUNC(__imp__XamEnumerate) {
     Ret(ctx, result);
 }
 
+// XMsgStartIORequest(app, message, XOVERLAPPED*, buffer, buffer length): a request to one of XAM's apps. The title only talks to app 0xFB, XGI
+// (the Live game interface: presence context 0xB0006, properties 0xB0007, achievements 0xB0008, sessions 0xB0010..0xB0071), and only does
+// so with no Live account signed in, so every request succeeds without effect. With an XOVERLAPPED the request completes at once and the
+// call returns ERROR_IO_PENDING, as on the console. Other apps do not exist here.
+PPC_FUNC(__imp__XMsgStartIORequest) {
+    constexpr uint32_t kAppXgi = 0xFB, kErrorNotFound = 0x490;
+    const uint32_t app = ctx.r3.u32, message = ctx.r4.u32, overlapped = ctx.r5.u32;
+    const uint32_t result = app == kAppXgi ? kErrorSuccess : kErrorNotFound;
+    Log("XMsgStartIORequest app 0x%x message 0x%x overlapped 0x%08x buffer 0x%08x size %u -> %u\n", app, message, overlapped, ctx.r6.u32, ctx.r7.u32, result);
+    Ret(ctx, CompleteOverlapped(overlapped, result));
+}
+
 // ---- system UI requests are ignored
 #define IGNORE_UI(name) PPC_FUNC(__imp__##name) { Log("%s ignored (r3=%08x r4=%08x r5=%08x)\n", #name, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32); Ret(ctx, 0); }
 IGNORE_UI(XamShowKeyboardUI)
