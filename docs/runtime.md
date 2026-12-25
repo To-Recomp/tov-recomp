@@ -129,17 +129,19 @@ gamma, cube-map face conversion approximated, glslang is run as a subprocess.
   is how the cause was confirmed; English remains the right choice for a European or American disc, whose region values differ.
 - BACK (the field map) freezes the game, see issue 49.
 
-## Battle models: faces of the knights (issue 50), what is known
+## Battle models: the knights' faces (issue 50): not a bug
 
-At the first battle Boccos in his hurt pose (closed eyes, mouth) is drawn complete, Yuri is complete, but the standing knight Adecor has skin without iris, brows or nose
-(a white eye highlight and the mouth are there). The same character pixel shader (`ps edee7017206c0d2b`) draws all of them. Per character the face parts are separate draws
-(`TOV_GPU_TRACE`, `[drawtex]` lines): fetch constant 0 a DXT1 colour texture (eye, brow, ear ...), fetch constant 1 a DXT5A mask of the same size (grey 0.5 background, black
-features, white highlights), 8: the 256x96 toon ramp; cull 2, blend on, depth test and write on, function LESS_EQUAL. All of that renders correctly for Yuri.
-Ruled out so far: DXT5A decoding (`gpu_texture.cpp`, replicated to r, r, r, r as the fetch swizzle `688` expects), the swizzles, and polygon offset: the title does program
-`PA_SU_POLY_OFFSET_*` (615 of 625 draws of a frame, always scale 0 and offset 2^-24, i.e. one float24 step), so the renderer now sets it per draw as a dynamic depth bias
-(`renderer.cpp`, constant factor = ceil(|offset| * 2^21) * 8 float32 steps, slope = scale / 16, front face preferred as in Xenia), but the knights' faces look the same, so it is
-not what hides the iris. Not tried yet: dumping the pixel shader of those draws (`TOV_GPU_DUMP`) and bisecting the draws of a frame with `TOV_GPU_DRAWS_FILE`
-on the scene of the knights' close-ups (reach it with `tools/route_first_battle.sh`).
+Adecor and Boccos are drawn with almost featureless faces in the first battle: skin, a mouth (Adecor's is red), an eyebrow arc and a closed-eye line on Boccos in profile.
+That is how the game draws them: a screenshot of the same fight from the Definitive Edition (https://qiqoe.com/pic/tov-boss-bokos-adecor-zaphias.webp) shows the same blank faces,
+and Yuri's face, which has the same shader, textures and draw layout, renders with eyes, brows and mouth. The face parts are separate draws (fetch 0 a DXT1 colour texture,
+fetch 1 a DXT5A mask, 8 the toon ramp; pixel shader `ps edee7017206c0d2b`, which multiplies the brightness by `2 * mask * ramp`), and parts of a model that are meant to be
+hidden (the open mouth of a closed-mouth pose) sit inside the head and are removed by the depth test: with the depth test off (`nodepth` below) they show up.
+Checked while looking for a defect: DXT5A decoding, swizzles, DXT1 alpha, depth function and depth bias (a bias of 262144 float32 steps toward the camera changes nothing on the face).
+The renderer now also emulates `PA_SU_POLY_OFFSET_*` as a per-draw depth bias (the title sets scale 0, offset 2^-24 on 615 of 625 draws of a frame).
+
+`TOV_GPU_TWEAK_FILE=<file>` (read again at the first draw of every frame) is for experiments on a running game: `bias <constant> <slope>` adds a depth bias to every draw
+(negative moves toward the camera), `nodepth <first> <last>` turns the depth test off for those draws (numbered as in `TOV_GPU_DRAWS_FILE`). A frame of the first battle is
+drawn twice, once per predicated tile (draws ~243-317 for the left tile, ~494-568 for the right one), and the character pixel shader is dumped by `TOV_GPU_DUMP=<dir>`.
 
 ## Freezes (issue 49)
 

@@ -1210,6 +1210,24 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         }
     }
     if (sel_file && (draw_no < file_a || draw_no > file_b)) return;
+    // TOV_GPU_TWEAK_FILE=<file>, read again at the first draw of every frame, for experiments on a running game: "bias <constant> <slope>" adds
+    // that depth bias to every draw (negative moves toward the camera), "nodepth <first> <last>" turns the depth test off for those draws.
+    static const char* tweak_file = getenv("TOV_GPU_TWEAK_FILE");
+    static float tweak_bias_c = 0, tweak_bias_s = 0;
+    static unsigned tweak_nd_a = 1, tweak_nd_b = 0;
+    if (tweak_file && draw_no == 0) {
+        tweak_bias_c = tweak_bias_s = 0;
+        tweak_nd_a = 1;
+        tweak_nd_b = 0;
+        if (FILE* f = fopen(tweak_file, "r")) {
+            char word[32];
+            while (fscanf(f, "%31s", word) == 1) {
+                if (!strcmp(word, "bias")) { if (fscanf(f, "%f %f", &tweak_bias_c, &tweak_bias_s) != 2) break; }
+                else if (!strcmp(word, "nodepth")) { if (fscanf(f, "%u %u", &tweak_nd_a, &tweak_nd_b) != 2) break; }
+            }
+            fclose(f);
+        }
+    }
     const auto prim = xenos::PrimitiveType(prim_type);
     bool rect = false, quad = false;
     const VkPrimitiveTopology topology = TopologyFor(prim, &rect, &quad);
@@ -1256,7 +1274,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     if (rect) key.cull = 0;
     key.front_cw = mode.face;
     const auto dc = Reg<reg::RB_DEPTHCONTROL>(XE_GPU_REG_RB_DEPTHCONTROL);
-    key.depth_test = dc.z_enable && targets.depth;
+    key.depth_test = dc.z_enable && targets.depth && !(tweak_file && draw_no >= tweak_nd_a && draw_no <= tweak_nd_b);
     key.depth_write = dc.z_write_enable && targets.depth;
     key.depth_func = uint32_t(dc.zfunc);
     key.stencil_enable = dc.stencil_enable && targets.depth;
@@ -1489,7 +1507,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         static const bool trace_offset = getenv("TOV_GPU_TRACE") != nullptr;
         if (trace_offset && (scale || offset) && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
             fprintf(stderr, "[polyoffset f%llu] scale %g offset %g -> slope %g constant %g\n", (unsigned long long)g_frame_counter, scale, offset, slope, constant);
-        vkCmdSetDepthBias(cmd, constant, 0.0f, slope);
+        vkCmdSetDepthBias(cmd, constant + tweak_bias_c, 0.0f, slope + tweak_bias_s);
     }
     if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[rbctl f%llu] colorcontrol %08x depthcontrol %08x modecontrol %08x colorinfo0 %08x surface %08x blendctl0 %08x scmode %08x clip %08x\n", (unsigned long long)g_frame_counter,
