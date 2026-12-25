@@ -45,3 +45,23 @@ def test_read_checks_size_and_bounds(tmp_path, capsys):
     short = tmp_path / "short.dat"
     short.write_bytes(build([(0, 1, 1)])[:-4])
     assert scel.main(["s", str(short)]) == 1 and "header says" in capsys.readouterr().err
+
+
+def payload(stream: bytes, usize: int) -> bytes:
+    return b"\x01" + struct.pack("<II", len(stream), usize) + stream
+
+
+def test_unpack_literals_and_window_references():
+    # flags 0b00010111: literals T S S, a reference to the zero-filled window (0xFEA, length 4), then literal 0x20,
+    # then a reference back to the "TSS" just written (offset 0xFEE, length 3)
+    stream = bytes([0x17]) + b"TSS" + bytes([0xEA, 0xF1]) + b"\x20" + bytes([0xEE, 0xF0])
+    assert scel.unpack(payload(stream, 11)) == b"TSS\0\0\0\0\x20TSS"
+
+
+def test_unpack_rejects_truncated_and_mismatched_payloads():
+    with pytest.raises(ValueError, match="ends before"):
+        scel.unpack(payload(bytes([0xFF]) + b"ab", 8))
+    with pytest.raises(ValueError, match="does not match"):
+        scel.unpack(b"\x01" + struct.pack("<II", 5, 1) + b"\xff\x41")
+    with pytest.raises(ValueError, match="version 1"):
+        scel.unpack(b"\x02" + b"\0" * 8)
