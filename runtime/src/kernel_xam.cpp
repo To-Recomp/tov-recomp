@@ -243,7 +243,7 @@ PPC_FUNC(__imp__XamEnumerate) {
 }
 
 // ---- system UI requests are ignored
-#define IGNORE_UI(name) PPC_FUNC(__imp__##name) { Ret(ctx, 0); }
+#define IGNORE_UI(name) PPC_FUNC(__imp__##name) { Log("%s ignored (r3=%08x r4=%08x r5=%08x)\n", #name, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32); Ret(ctx, 0); }
 IGNORE_UI(XamShowKeyboardUI)
 IGNORE_UI(XamShowGamerCardUIForXUID)
 IGNORE_UI(XamShowMarketplaceUI)
