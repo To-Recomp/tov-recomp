@@ -14,7 +14,7 @@ Option (b). `xenon/` is a fork taken at upstream `ddd128b` (MIT notice kept in `
 
 1. The XEX payload path, patcher, AES, SHA-1 and LZX are removed; the retail key constant is gone. `tests/test_no_decryption_code.py` fails if they return.
 2. Input is the player's decrypted, decompressed PE plus the unmodified `default.xex`, from which only the unencrypted header is read (load address, entry, imports). Config keys `pe_path` and `xex_header_path` replace upstream's file keys; `.xexp` title updates are unsupported.
-3. Instructions Vesperia uses that upstream did not translate are added in the fork; `macchwu` and `maclhwu` remain open (#53).
+3. Instructions Vesperia uses that upstream did not translate are added in the fork; `macchwu` and `maclhwu` are not translated; no build we generate uses them.
 4. Per-game facts (save/rest helpers, jump tables, explicit function bounds) live in `config/x360-jp.toml`, produced by `tools/xenon_prepare.py` and `tools/xenon_bounds.py`. The generated C++ is built outside the repository and never committed.
 
 ## Consequences
