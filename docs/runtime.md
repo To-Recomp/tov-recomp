@@ -52,8 +52,7 @@ Debug switches (environment): `TOV_LOG=1` (log), `TOV_GPU_DUMP=<dir>` (translate
 resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
 `TOV_SCREENSHOT=<file.ppm> TOV_SCREENSHOT_FRAME=<n>` (front buffer of frame n as PPM; `%u` in the name and `TOV_SCREENSHOT_EVERY=<n>` repeat it),
 `TOV_GPU_DUMP_RESOLVED=<dir>` (with a screenshot: every resolved surface and render target of that frame), `TOV_GPU_IBLOG=1`,
-`TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `TOV_PLAY_MOVIES=1` (open `movie\*.dat`; they are
-reported missing by default because the XMV player and the XMA decoder do not exist yet), `-DTOV_TRACE_FILE=<list>` at build
+`TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `-DTOV_TRACE_FILE=<list>` at build
 time for guest function tracing (`src/trace.cpp`), `TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>]` (keep only those draws of a frame,
 and of the following frames with `+<step>` more each, to find the draw that makes an image wrong),
 `TOV_GPU_DUMP_TEX=<dir>` (with `TOV_GPU_TRACE=<frame>`: the 8-bit RGBA textures of that frame as PPM), `TOV_GPU_BINLOG=1` (predicated draws),
@@ -75,6 +74,8 @@ holds up, `: > f` releases), and `TOV_SCREENSHOT_REQUEST=<file>` (with `TOV_SCRE
 (`touch` it; the game deletes it). Scripted frame-based input is not reproducible past the first events (their length varies by thousands of frames); a mashed A
 button keeps starting NPC talks in the field, so use these two for exploration. `tools/play_live.py` wraps both for a running game (`pos`, `hold`, `tap`, `mash`, `walk`, `goto X Z`, `seek` until the action hint shows, `shot`; run it with `--help`), `tools/guest_mem.py` reads the guest memory of the running process
 (`snap`/`floats`/`track` to find which words move with the character, `read` to print words), e.g. to read the player's position or compare memory before and after an input.
+
+Movies: `movie\*.dat` (ASF/XMV) open like any file; the game's own player decodes the video and drives the XMA hardware for the sound (the title logos, the opening and the attract demo play, with sound when built with `TOV_FFMPEG`; without it they are silent). Checked on x360-jp: logos, title animation and attract demo; the story and ending movies were not reached.
 
 Control flow used for the notes below: Start at frame 2300 and A mashed reach the title menu, NEW GAME, the opening events and the free roaming of Zaphias's Lower Quarter (about frame 6000 on the author's machine).
 

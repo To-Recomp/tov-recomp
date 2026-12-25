@@ -242,17 +242,38 @@ PPC_FUNC(__imp__XamEnumerate) {
     Ret(ctx, result);
 }
 
-// XMsgStartIORequest(app, message, XOVERLAPPED*, buffer, buffer length): a request to one of XAM's apps. The title only talks to app 0xFB, XGI
-// (the Live game interface: presence context 0xB0006, properties 0xB0007, achievements 0xB0008, sessions 0xB0010..0xB0071), and only does
-// so with no Live account signed in, so every request succeeds without effect. With an XOVERLAPPED the request completes at once and the
-// call returns ERROR_IO_PENDING, as on the console. Other apps do not exist here.
-PPC_FUNC(__imp__XMsgStartIORequest) {
-    constexpr uint32_t kAppXgi = 0xFB, kErrorNotFound = 0x490;
-    const uint32_t app = ctx.r3.u32, message = ctx.r4.u32, overlapped = ctx.r5.u32;
-    const uint32_t result = app == kAppXgi ? kErrorSuccess : kErrorNotFound;
-    Log("XMsgStartIORequest app 0x%x message 0x%x overlapped 0x%08x buffer 0x%08x size %u -> %u\n", app, message, overlapped, ctx.r6.u32, ctx.r7.u32, result);
-    Ret(ctx, CompleteOverlapped(overlapped, result));
+// XAM's apps answer requests sent with XMsgStartIORequest(Ex) and XMsgInProcessCall (app, message, buffer, buffer size). The title talks to
+// two of them, with no Live account and no media player in the way, so every request succeeds without effect:
+//  - 0xFB, XGI (the Live game interface): presence context 0xB0006, properties 0xB0007, achievements 0xB0008, sessions 0xB0010..0xB0071;
+//  - 0xFA, XMP (the dashboard's music player): the title takes over playback control (0x7001A) and asks who has it (0x7001B), which
+//    stores "nobody, not locked" in the two pointers of the request (offsets 4 and 8, big-endian pointers).
+// Other apps do not exist here (ERROR_NOT_FOUND).
+namespace {
+constexpr uint32_t kAppXmp = 0xFA, kAppXgi = 0xFB, kErrorNotFound = 0x490;
+uint32_t DispatchAppMessage(const char* api, uint32_t app, uint32_t message, uint32_t buffer, uint32_t size) {
+    uint32_t result = kErrorSuccess;
+    if (app == kAppXmp && message == 0x7001B && buffer) {
+        if (const uint32_t controller = Load32(buffer + 4)) Store32(controller, 0);
+        if (const uint32_t locked = Load32(buffer + 8)) Store32(locked, 0);
+    } else if (app != kAppXmp && app != kAppXgi) {
+        result = kErrorNotFound;
+    }
+    Log("%s app 0x%x message 0x%x buffer 0x%08x size %u -> %u\n", api, app, message, buffer, size, result);
+    return result;
 }
+}  // namespace
+
+// XMsgStartIORequest(app, message, XOVERLAPPED*, buffer, size): with an XOVERLAPPED the request completes at once and the call returns
+// ERROR_IO_PENDING, as on the console.
+PPC_FUNC(__imp__XMsgStartIORequest) {
+    Ret(ctx, CompleteOverlapped(ctx.r5.u32, DispatchAppMessage("XMsgStartIORequest", ctx.r3.u32, ctx.r4.u32, ctx.r6.u32, ctx.r7.u32)));
+}
+// XMsgStartIORequestEx(app, message, XOVERLAPPED*, buffer, size, unknown*): the same, plus a pointer nothing here reads.
+PPC_FUNC(__imp__XMsgStartIORequestEx) {
+    Ret(ctx, CompleteOverlapped(ctx.r5.u32, DispatchAppMessage("XMsgStartIORequestEx", ctx.r3.u32, ctx.r4.u32, ctx.r6.u32, ctx.r7.u32)));
+}
+// XMsgInProcessCall(app, message, buffer, size): synchronous.
+PPC_FUNC(__imp__XMsgInProcessCall) { Ret(ctx, DispatchAppMessage("XMsgInProcessCall", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32)); }
 
 // ---- system UI requests are ignored
 #define IGNORE_UI(name) PPC_FUNC(__imp__##name) { Log("%s ignored (r3=%08x r4=%08x r5=%08x)\n", #name, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32); Ret(ctx, 0); }
