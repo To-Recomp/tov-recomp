@@ -9,8 +9,10 @@
 #include <SDL3/SDL_vulkan.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <spawn.h>
-#include <sys/wait.h>
+#include <sys/stat.h>
+#include <glslang/Public/ResourceLimits.h>
+#include <glslang/Public/ShaderLang.h>
+#include <glslang/SPIRV/GlslangToSpv.h>
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
@@ -20,6 +22,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <memory>
 #include <sstream>
@@ -328,55 +331,72 @@ uint8_t* RingAlloc(VkDeviceSize size, VkDeviceSize align, VkDeviceSize* offset) 
     return f->ring.map + o;
 }
 
-// ---- shader compilation (glslang binary, results cached on disk) -------------------------------------------------------
+// ---- shader compilation (glslang in the process, SPIR-V cached on disk) ----------------------------------------------
 std::string CacheDir() {
     std::string dir;
     if (const char* x = getenv("XDG_CACHE_HOME")) dir = x;
     else if (const char* h = getenv("HOME")) dir = std::string(h) + "/.cache";
     else dir = "/var/tmp";
     dir += "/tov-recomp/shaders";
-    std::string cmd = "mkdir -p '" + dir + "'";
-    (void)!system(cmd.c_str());
+    for (size_t i = 1; i <= dir.size(); ++i)
+        if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0755);
     return dir;
 }
 
-bool RunGlslang(const std::string& in, const std::string& stage, const std::string& out) {
-    const char* argv[] = {"glslangValidator", "-V", "--target-env", "vulkan1.3", "-S", stage.c_str(), "-o", out.c_str(), in.c_str(), nullptr};
-    pid_t pid;
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_addopen(&fa, 1, (out + ".log").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (posix_spawnp(&pid, "glslangValidator", &fa, nullptr, const_cast<char**>(argv), environ) != 0) {
-        posix_spawn_file_actions_destroy(&fa);
+// GLSL text to SPIR-V for Vulkan 1.3. Returns false and prints the compiler's log on an error.
+bool CompileGlsl(const std::string& glsl, const std::string& stage, const std::string& name, std::vector<uint32_t>& spirv) {
+    static std::mutex mutex;  // glslang's process-wide state is set up once; one compile at a time is plenty
+    std::lock_guard<std::mutex> lock(mutex);
+    static const bool once = glslang::InitializeProcess();
+    (void)once;
+    const EShLanguage lang = stage == "vert" ? EShLangVertex : stage == "geom" ? EShLangGeometry : EShLangFragment;
+    glslang::TShader shader(lang);
+    const char* text = glsl.c_str();
+    shader.setStrings(&text, 1);
+    shader.setEnvInput(glslang::EShSourceGlsl, lang, glslang::EShClientVulkan, 100);
+    shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
+    shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_6);
+    const TBuiltInResource* limits = GetDefaultResources();
+    if (!shader.parse(limits, 450, false, EShMsgDefault)) {
+        fprintf(stderr, "[tov] shader %s failed to compile:\n%s%s\n", name.c_str(), shader.getInfoLog(), shader.getInfoDebugLog());
         return false;
     }
-    posix_spawn_file_actions_destroy(&fa);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    glslang::TProgram program;
+    program.addShader(&shader);
+    if (!program.link(EShMsgDefault)) {
+        fprintf(stderr, "[tov] shader %s failed to link:\n%s\n", name.c_str(), program.getInfoLog());
+        return false;
+    }
+    glslang::GlslangToSpv(*program.getIntermediate(lang), spirv);
+    return !spirv.empty();
 }
+
+// A version number for what the cache holds: change it when glslang or the options above change. The file name also carries a hash of
+// the GLSL text, so a shader translated differently never finds the SPIR-V of an older translator, and nothing is cached on failure.
+constexpr uint64_t kShaderCacheVersion = 1;
 
 VkShaderModule CompileModule(const std::string& glsl, const std::string& stage, const std::string& name) {
     static const std::string dir = CacheDir();
-    const std::string base = dir + "/" + name;
-    const std::string src = base + "." + stage, spv = base + "." + stage + ".spv";
+    uint64_t h = 1469598103934665603ull ^ kShaderCacheVersion;  // FNV-1a over the text
+    for (unsigned char c : glsl) h = (h ^ c) * 1099511628211ull;
+    char key[32];
+    snprintf(key, sizeof(key), "_%016llx", (unsigned long long)h);
+    const std::string spv = dir + "/" + name + "." + stage + key + ".spv";
     std::vector<uint32_t> code;
-    auto load = [&]() {
+    {
         std::ifstream f(spv, std::ios::binary | std::ios::ate);
-        if (!f) return false;
-        size_t n = size_t(f.tellg());
-        if (n == 0 || n % 4) return false;
-        code.resize(n / 4);
-        f.seekg(0);
-        f.read(reinterpret_cast<char*>(code.data()), n);
-        return true;
-    };
-    if (!load()) {
-        std::ofstream(src) << glsl;
-        if (!RunGlslang(src, stage, spv) || !load()) {
-            fprintf(stderr, "[tov] shader %s failed to compile, see %s.log\n", name.c_str(), spv.c_str());
-            return VK_NULL_HANDLE;
+        const size_t n = f ? size_t(f.tellg()) : 0;
+        if (n && n % 4 == 0) {
+            code.resize(n / 4);
+            f.seekg(0);
+            f.read(reinterpret_cast<char*>(code.data()), n);
         }
+    }
+    if (code.empty()) {
+        if (!CompileGlsl(glsl, stage, name, code)) return VK_NULL_HANDLE;
+        const std::string tmp = spv + ".tmp";
+        std::ofstream(tmp, std::ios::binary).write(reinterpret_cast<const char*>(code.data()), std::streamsize(code.size() * 4));
+        rename(tmp.c_str(), spv.c_str());
     }
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = code.size() * 4;

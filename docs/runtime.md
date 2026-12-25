@@ -42,11 +42,11 @@ The recompiled game runs on the host: CRT start, thread creation, the D3D initia
 The command processor (`runtime/src/gpu.cpp`) executes the PM4 stream the title writes: register writes, constants, shader
 loads, fences, CP interrupts (delivered on the CPU number the packet names), resolves and swaps. Shaders are parsed by
 Xenia's microcode layer (`runtime/third_party/xenia`, BSD 3-clause) and translated to GLSL by `gpu_shader.cpp`;
-`renderer.cpp` compiles them with `glslangValidator` (cached under `$XDG_CACHE_HOME/tov-recomp/shaders`), renders into
+`renderer.cpp` compiles them in the process with glslang (SPIR-V cached under `$XDG_CACHE_HOME/tov-recomp/shaders`, one file per shader named after a hash of its GLSL text, so a changed translation never finds an older result and a failed compile is never cached), renders into
 host images keyed by their EDRAM base and sample pitch (MSAA surfaces are supersampled, so a 4x draw and a 1x resolve of the
 same EDRAM area meet in one image; no real EDRAM emulation) and presents the resolved front buffer through SDL3 + Vulkan.
 
-Build needs the Vulkan headers and loader, SDL3 and `glslangValidator` on the build and run machine.
+Build needs the Vulkan headers and loader, SDL3 and a static glslang (`tools/build_glslang.sh <prefix>`, then `-DTOV_GLSLANG=<prefix>` next to `-DTOV_FFMPEG`); the game runs without any shader tool installed.
 
 Debug switches (environment): `TOV_LOG=1` (log), `TOV_GPU_DUMP=<dir>` (translated shaders), `TOV_GPU_TRACE=1` (draws,
 resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
@@ -89,7 +89,7 @@ arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q
 
 Texture formats: the common 8-bit, 16-bit, 8888, DXT1-5, DXN and float formats, plus DXT3A and DXT5A (expanded to one 8-bit channel the shaders read as r, r, r, r); CTX1, DXT3A_AS_1_1_1_1, 8_A and 8_B are not supported and `[tov] texture format N ... not supported` names the first fetch that uses one (it is sampled as a placeholder).
 Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
-gamma, cube-map face conversion approximated, glslang is run as a subprocess.
+gamma, cube-map face conversion approximated.
 
 ## Field facts found with `tools/guest_mem.py` and `tools/play_live.py` (x360-jp, observed on three runs)
 

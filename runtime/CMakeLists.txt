@@ -33,6 +33,15 @@ find_package(Vulkan REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
 
+# Shader compilation needs glslang's libraries (the Xenos shaders are translated to GLSL and compiled in the process): build them with
+# tools/build_glslang.sh and pass the prefix as TOV_GLSLANG.
+set(TOV_GLSLANG "" CACHE PATH "prefix of a static glslang (tools/build_glslang.sh)")
+if(NOT TOV_GLSLANG)
+    message(FATAL_ERROR "set TOV_GLSLANG to the prefix built by tools/build_glslang.sh")
+endif()
+find_package(glslang CONFIG REQUIRED PATHS ${TOV_GLSLANG} NO_DEFAULT_PATH)
+target_link_libraries(tov PRIVATE glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits)
+
 # XMA decoding needs libavcodec's xma2 decoder, which distribution packages leave out: build a minimal static ffmpeg with
 # tools/build_ffmpeg.sh and pass its prefix as TOV_FFMPEG. Without it the game runs silent.
 set(TOV_FFMPEG "" CACHE PATH "prefix of a static ffmpeg with the xma2 decoder (tools/build_ffmpeg.sh)")
