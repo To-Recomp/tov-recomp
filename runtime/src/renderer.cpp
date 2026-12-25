@@ -913,6 +913,7 @@ VkPipeline PipelineFor(const PipelineKey& key, const TranslatedShader* vs, const
     rs.frontFace = key.front_cw ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
     rs.depthClampEnable = VK_FALSE;
+    rs.depthBiasEnable = VK_TRUE;  // the Xenos polygon offset, set per draw (zero when the draw has none)
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -945,9 +946,9 @@ VkPipeline PipelineFor(const PipelineKey& key, const TranslatedShader* vs, const
     cbs.attachmentCount = 4;
     cbs.pAttachments = cb;
     const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-                                  VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK};
+                                  VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_DEPTH_BIAS};
     VkPipelineDynamicStateCreateInfo dys{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dys.dynamicStateCount = 6;
+    dys.dynamicStateCount = 7;
     dys.pDynamicStates = dyn;
     VkFormat formats[4];
     for (int i = 0; i < 4; ++i) formats[i] = VkFormat(key.color_formats[i]);
@@ -1462,6 +1463,34 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     const float blend_const[4] = {F32(g_regs[XE_GPU_REG_RB_BLEND_RED]), F32(g_regs[XE_GPU_REG_RB_BLEND_GREEN]), F32(g_regs[XE_GPU_REG_RB_BLEND_BLUE]),
                                   F32(g_regs[XE_GPU_REG_RB_BLEND_ALPHA])};
     vkCmdSetBlendConstants(cmd, blend_const);
+    // Polygon offset (PA_SU_POLY_OFFSET_*): the title draws decals (eyes, brows, mouths of the battle models) in the plane of the skin and
+    // relies on it to win the depth test. As Xenia does, the front face's offset is preferred, then the back face's; points and lines use
+    // the front offset when poly_offset_para_enable is set. The host depth is a 32-bit float, so the constant factor counts float32 ULPs:
+    // one float24 ULP (2^-21 in the worst range) is 8 of them; the slope scale is in 1/16 of the guest's unit.
+    {
+        float scale = 0.0f, offset = 0.0f;
+        const bool polygonal = topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST && topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && topology != VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+        const auto m = Reg<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL);
+        if (polygonal) {
+            if (m.poly_offset_front_enable && !m.cull_front) {
+                scale = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE]);
+                offset = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET]);
+            }
+            if (m.poly_offset_back_enable && !m.cull_back && !scale && !offset) {
+                scale = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE]);
+                offset = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET]);
+            }
+        } else if (m.poly_offset_para_enable) {
+            scale = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE]);
+            offset = F32(g_regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET]);
+        }
+        const float constant = std::copysign(std::ceil(std::fabs(offset) * float(1 << 21)) * 8.0f, offset);
+        const float slope = scale * (1.0f / 16.0f);
+        static const bool trace_offset = getenv("TOV_GPU_TRACE") != nullptr;
+        if (trace_offset && (scale || offset) && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+            fprintf(stderr, "[polyoffset f%llu] scale %g offset %g -> slope %g constant %g\n", (unsigned long long)g_frame_counter, scale, offset, slope, constant);
+        vkCmdSetDepthBias(cmd, constant, 0.0f, slope);
+    }
     if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[rbctl f%llu] colorcontrol %08x depthcontrol %08x modecontrol %08x colorinfo0 %08x surface %08x blendctl0 %08x scmode %08x clip %08x\n", (unsigned long long)g_frame_counter,
                 g_regs[XE_GPU_REG_RB_COLORCONTROL], g_regs[XE_GPU_REG_RB_DEPTHCONTROL], g_regs[XE_GPU_REG_RB_MODECONTROL], g_regs[XE_GPU_REG_RB_COLOR_INFO],
