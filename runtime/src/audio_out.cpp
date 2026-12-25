@@ -42,7 +42,7 @@ void SubmitFrame(uint32_t guest_samples) {
     for (int i = 0; i < kSamples; ++i) {
         float c[kChannels];
         for (int k = 0; k < kChannels; ++k) {
-            const uint32_t raw = Load32(guest_samples + 4 * (i * kChannels + k));
+            const uint32_t raw = Load32(guest_samples + 4 * (k * kSamples + i));  // one run of 256 samples per channel
             memcpy(&c[k], &raw, 4);
         }
         // front L/R, centre, LFE, surround L/R
