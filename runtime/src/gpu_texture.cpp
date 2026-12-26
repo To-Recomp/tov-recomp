@@ -55,20 +55,52 @@ bool Lookup(TextureFormat f, FormatInfo& i) {
 
 uint32_t Log2(uint32_t v) { return uint32_t(__builtin_ctz(v)); }
 
+// Where one mip level lies in guest memory. Layout follows Xenia's texture_util.cc (BSD 3-clause): levels from 1 on are stored
+// one after another at mip_address with power-of-two sizes; once the shorter side is 16 texels or less, the remaining levels
+// share one 32x32-block tail at fixed offsets.
+struct Level {
+    uint32_t width, height;    // texels
+    uint32_t wb, hb;           // size in blocks
+    bool in_mips;              // relative to mip_address, else to base_address
+    uint32_t offset;           // bytes from that address to the level's first slice
+    uint32_t pitch_blocks;     // storage pitch in blocks
+    uint32_t rows;             // storage height in block rows
+    uint32_t slice_stride;     // bytes between array slices
+    uint32_t x, y;             // position inside the storage, in blocks (packed tail)
+};
+
 struct Geometry {
     FormatInfo fi;
     uint32_t width, height, depth;
-    uint32_t wb, hb;           // size in blocks
-    uint32_t pitch_blocks;     // storage pitch in blocks (aligned)
-    uint32_t height_blocks_aligned;
     bool cube, volume, tiled;
+    std::vector<Level> levels;
+    TextureExtent extent;
 };
+
+uint32_t Align(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
+uint32_t Log2Ceil(uint32_t v) { return v <= 1 ? 0 : 32u - uint32_t(__builtin_clz(v - 1)); }
+
+// Block offset of a level inside the packed tail (2D; Xenia's GetPackedMipOffset). False when the level is not packed.
+bool PackedOffset(uint32_t width, uint32_t height, uint32_t level, const FormatInfo& fi, uint32_t& x, uint32_t& y) {
+    x = y = 0;
+    const uint32_t lw = Log2Ceil(width), lh = Log2Ceil(height), size = std::min(lw, lh);
+    if (size > 4 + level) return false;
+    const uint32_t first = size > 4 ? size - 4 : 0, n = level - first;
+    if (n < 3)
+        (lw > lh ? y : x) = 16u >> n;
+    else
+        (lw > lh ? x : y) = (1u << ((lw > lh ? lw : lh) - first)) >> (n - 2);
+    x /= fi.bw;
+    y /= fi.bh;
+    return true;
+}
 
 bool Describe(const xenos::xe_gpu_texture_fetch_t& f, Geometry& g) {
     if (!Lookup(f.format, g.fi)) return false;
     g.cube = f.dimension == xenos::DataDimension::kCube;
     g.volume = f.dimension == xenos::DataDimension::k3D;
-    if (f.dimension == xenos::DataDimension::k1D) {
+    const bool is_1d = f.dimension == xenos::DataDimension::k1D;
+    if (is_1d) {
         g.width = f.size_1d.width + 1;
         g.height = 1;
         g.depth = 1;
@@ -81,12 +113,57 @@ bool Describe(const xenos::xe_gpu_texture_fetch_t& f, Geometry& g) {
         g.height = f.size_2d.height + 1;
         g.depth = g.cube ? 6 : 1;
     }
-    g.wb = (g.width + g.fi.bw - 1) / g.fi.bw;
-    g.hb = (g.height + g.fi.bh - 1) / g.fi.bh;
     g.tiled = f.tiled;
+    // Mips of volumes are not decoded (the game's only volume is the colour-grading table, without mips).
+    uint32_t max_level = 0;
+    if (!is_1d && !g.volume && f.mip_address && f.base_address)
+        max_level = std::min<uint32_t>(f.mip_max_level, 31u - uint32_t(__builtin_clz(std::max(g.width, g.height))));
+    const bool packed = !is_1d && !g.volume && f.packed_mips;
+    const uint32_t lw = Log2Ceil(g.width), lh = Log2Ceil(g.height);
+    const uint32_t packed_level = packed ? (std::min(lw, lh) > 4 ? std::min(lw, lh) - 4 : 0) : UINT32_MAX;
     const uint32_t align = texture_address::kStoragePitchHeightAlignmentBlocks;
-    g.pitch_blocks = std::max((uint32_t(f.pitch) * 32) / g.fi.bw, (g.wb + align - 1) / align * align);
-    g.height_blocks_aligned = (g.hb + align - 1) / align * align;
+    g.levels.clear();
+    g.extent = {};
+    uint32_t mip_offset = 0;
+    Level stored{};  // storage of the latest level with its own place; packed levels after it share it
+    for (uint32_t l = 0; l <= max_level; ++l) {
+        Level v{};
+        v.width = std::max(g.width >> l, 1u);
+        v.height = std::max(g.height >> l, 1u);
+        v.wb = (v.width + g.fi.bw - 1) / g.fi.bw;
+        v.hb = (v.height + g.fi.bh - 1) / g.fi.bh;
+        // A new storage block: the base, or a mip up to the packed level. A packed base (level 0) does not hold the mips:
+        // their tail is stored again at mip_address.
+        if (l == 0 || l <= packed_level || (packed_level == 0 && l == 1)) {
+            const uint32_t store = packed_level == 0 ? 0 : l;  // the size that fixes the storage dimensions
+            v.in_mips = l != 0;
+            uint32_t pitch_texels, rows_texels;
+            if (l == 0) {
+                pitch_texels = std::max(uint32_t(f.pitch) * 32, g.width);
+                rows_texels = g.height;
+            } else {
+                pitch_texels = std::max((1u << lw) >> store, 1u);
+                rows_texels = std::max((1u << lh) >> store, 1u);
+            }
+            v.pitch_blocks = Align((pitch_texels + g.fi.bw - 1) / g.fi.bw, align);
+            if (!g.tiled && l != 0) v.pitch_blocks = Align(v.pitch_blocks * g.fi.bytes, 256) / g.fi.bytes;
+            v.rows = Align((rows_texels + g.fi.bh - 1) / g.fi.bh, align);
+            v.slice_stride = Align(v.pitch_blocks * v.rows * g.fi.bytes * (g.volume ? Align(g.depth, 4) : 1u), 4096);
+            v.offset = v.in_mips ? mip_offset : 0;
+            if (v.in_mips) mip_offset += v.slice_stride * g.depth;
+            stored = v;
+        } else {
+            v.in_mips = stored.in_mips;
+            v.offset = stored.offset;
+            v.pitch_blocks = stored.pitch_blocks;
+            v.rows = stored.rows;
+            v.slice_stride = stored.slice_stride;
+        }
+        if (packed) PackedOffset(g.width, g.height, l, g.fi, v.x, v.y);
+        uint32_t& end = v.in_mips ? g.extent.mips : g.extent.base;
+        end = std::max(end, v.offset + v.slice_stride * (g.volume ? 1u : g.depth));
+        g.levels.push_back(v);
+    }
     return true;
 }
 
@@ -127,11 +204,10 @@ std::vector<uint8_t> ExpandBlocks(Expand kind, const std::vector<uint8_t>& block
 
 }  // namespace
 
-uint32_t TextureGuestBytes(const xenos::xe_gpu_texture_fetch_t& f) {
+TextureExtent TextureGuestBytes(const xenos::xe_gpu_texture_fetch_t& f) {
     Geometry g;
-    if (!Describe(f, g)) return 0;
-    uint32_t slice = g.pitch_blocks * g.height_blocks_aligned * g.fi.bytes;
-    return slice * (g.volume ? ((g.depth + 3) & ~3u) : g.depth);
+    if (!Describe(f, g)) return {};
+    return g.extent;
 }
 
 bool DecodeTexture(const xenos::xe_gpu_texture_fetch_t& f, DecodedTexture& out) {
@@ -148,46 +224,50 @@ bool DecodeTexture(const xenos::xe_gpu_texture_fetch_t& f, DecodedTexture& out) 
     out.bytes_per_block = g.fi.bytes;
     out.cube = g.cube;
     out.volume = g.volume;
+    out.replicate_r = g.fi.expand != Expand::kNone;
+    out.data.clear();
+    out.level_offsets.clear();
     const uint32_t bpb_log2 = Log2(g.fi.bytes);
-    const uint32_t slice_storage = g.pitch_blocks * g.height_blocks_aligned * g.fi.bytes;
-    const uint32_t slice_out = g.wb * g.hb * g.fi.bytes;
-    out.data.assign(size_t(slice_out) * g.depth, 0);
-    const uint32_t base = GpuAddr(f.base_address << 12);
+    // Byte i of guest data holds byte i ^ swap of the host data (8-in-16, 8-in-32, 16-in-32).
     const auto endian = f.endianness;
+    const uint32_t swap = endian == xenos::Endian::k8in16 ? 1 : endian == xenos::Endian::k8in32 ? 3 : endian == xenos::Endian::k16in32 ? 2 : 0;
     // 3D textures are macro-tiled over their depth too; everything else is a stack of 2D slices.
     const bool tiled3d = g.volume && g.tiled;
-    for (uint32_t z = 0; z < g.depth; ++z) {
-        const uint8_t* src = Ptr<uint8_t>(base) + (tiled3d ? 0 : size_t(z) * slice_storage);
-        uint8_t* dst = out.data.data() + size_t(z) * slice_out;
-        for (uint32_t y = 0; y < g.hb; ++y) {
-            for (uint32_t x = 0; x < g.wb; ++x) {
-                const uint32_t off = tiled3d ? uint32_t(texture_address::Tiled3D(int32_t(x), int32_t(y), int32_t(z), g.pitch_blocks, g.height_blocks_aligned, bpb_log2))
-                                     : g.tiled ? uint32_t(texture_address::Tiled2D(int32_t(x), int32_t(y), g.pitch_blocks, bpb_log2))
-                                               : (y * g.pitch_blocks + x) * g.fi.bytes;
-                uint8_t* d = dst + (size_t(y) * g.wb + x) * g.fi.bytes;
-                memcpy(d, src + off, g.fi.bytes);
+    std::vector<uint8_t> blocks;
+    for (const Level& v : g.levels) {
+        const uint8_t* level_src = Ptr<uint8_t>(GpuAddr(uint32_t(v.in_mips ? f.mip_address : f.base_address) << 12)) + v.offset;
+        const size_t slice_out = size_t(v.wb) * v.hb * g.fi.bytes;
+        blocks.assign(slice_out * g.depth, 0);
+        for (uint32_t z = 0; z < g.depth; ++z) {
+            const uint8_t* src = level_src + (tiled3d ? 0 : size_t(z) * (g.volume ? v.pitch_blocks * v.rows * g.fi.bytes : v.slice_stride));
+            uint8_t* dst = blocks.data() + size_t(z) * slice_out;
+            for (uint32_t y = 0; y < v.hb; ++y) {
+                for (uint32_t x = 0; x < v.wb; ++x) {
+                    const uint32_t sx = v.x + x, sy = v.y + y;
+                    const uint32_t off = tiled3d ? uint32_t(texture_address::Tiled3D(int32_t(sx), int32_t(sy), int32_t(z), v.pitch_blocks, v.rows, bpb_log2))
+                                         : g.tiled ? uint32_t(texture_address::Tiled2D(int32_t(sx), int32_t(sy), v.pitch_blocks, bpb_log2))
+                                                   : (sy * v.pitch_blocks + sx) * g.fi.bytes;
+                    uint8_t* d = dst + (size_t(y) * v.wb + x) * g.fi.bytes;
+                    if (swap)
+                        for (uint32_t i = 0; i < g.fi.bytes; ++i) d[i] = src[(off + i) ^ swap];
+                    else
+                        memcpy(d, src + off, g.fi.bytes);
+                }
             }
         }
+        out.level_offsets.push_back(out.data.size());
+        if (g.fi.expand != Expand::kNone) {
+            const std::vector<uint8_t> texels = ExpandBlocks(g.fi.expand, blocks, v.width, v.height, g.depth, v.wb, v.hb);
+            out.data.insert(out.data.end(), texels.begin(), texels.end());
+        } else {
+            out.data.insert(out.data.end(), blocks.begin(), blocks.end());
+        }
+        // Vulkan wants each level's copy offset aligned to the texel block size and to 4.
+        out.data.resize((out.data.size() + 15) & ~size_t(15));
     }
-    // Endian conversion on 32-bit words (texels of 1 and 2 bytes share words, which the swap modes account for).
-    auto swap_words = [&](uint8_t* p, size_t n) {
-        for (size_t i = 0; i + 4 <= n; i += 4) {
-            uint32_t w;
-            memcpy(&w, p + i, 4);
-            w = xenos::GpuSwap(w, endian);
-            memcpy(p + i, &w, 4);
-        }
-        // trailing bytes of 1/2-byte texel rows that do not fill a word
-        if (n % 4 && (endian == xenos::Endian::k8in16 || endian == xenos::Endian::k8in32) && g.fi.bytes == 2) {
-            std::swap(p[n - 2], p[n - 1]);
-        }
-    };
-    swap_words(out.data.data(), out.data.size());
     if (g.fi.expand != Expand::kNone) {
-        out.data = ExpandBlocks(g.fi.expand, out.data, g.width, g.height, g.depth, g.wb, g.hb);
         out.block_width = out.block_height = 1;
         out.bytes_per_block = 1;
-        out.replicate_r = true;
     }
     return true;
 }

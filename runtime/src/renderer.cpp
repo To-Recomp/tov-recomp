@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <cstdarg>
 #include <map>
 #include <mutex>
 #include <set>
@@ -189,7 +190,8 @@ Buffer CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
 }
 
 Image CreateImage(VkFormat format, uint32_t w, uint32_t h, uint32_t depth_or_layers, VkImageUsageFlags usage, bool volume, VkImageViewType view_type,
-                  VkImageAspectFlags aspect, VkComponentMapping swizzle = {}) {
+                  VkImageAspectFlags aspect, VkComponentMapping swizzle = {},
+                  uint32_t mip_levels = 1) {
     Image img;
     img.format = format;
     img.width = w;
@@ -200,7 +202,7 @@ Image CreateImage(VkFormat format, uint32_t w, uint32_t h, uint32_t depth_or_lay
     ci.imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ci.format = format;
     ci.extent = {w, h, volume ? depth_or_layers : 1};
-    ci.mipLevels = 1;
+    ci.mipLevels = mip_levels;
     ci.arrayLayers = volume ? 1 : depth_or_layers;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -219,7 +221,7 @@ Image CreateImage(VkFormat format, uint32_t w, uint32_t h, uint32_t depth_or_lay
     vi.viewType = view_type;
     vi.format = format;
     vi.components = swizzle;
-    vi.subresourceRange = {aspect, 0, 1, 0, volume ? 1u : depth_or_layers};
+    vi.subresourceRange = {aspect, 0, mip_levels, 0, volume ? 1u : depth_or_layers};
     VK_CHECK(vkCreateImageView(g_dev, &vi, nullptr, &img.view));
     return img;
 }
@@ -245,7 +247,7 @@ void Barrier(Image& img, VkImageLayout to) {
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img.image;
-    b.subresourceRange = {img.aspect, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
+    b.subresourceRange = {img.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     d.imageMemoryBarrierCount = 1;
     d.pImageMemoryBarriers = &b;
@@ -458,6 +460,7 @@ void CreateSwapchain() {
     g_sc_extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent
                                                          : VkExtent2D{std::clamp<uint32_t>(w, caps.minImageExtent.width, caps.maxImageExtent.width),
                                                                       std::clamp<uint32_t>(h, caps.minImageExtent.height, caps.maxImageExtent.height)};
+    if (!g_sc_extent.width || !g_sc_extent.height) return;  // minimised: keep the old swapchain until the window has a size again
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(n);
@@ -727,6 +730,21 @@ VkBlendOp MapBlendOp(xenos::BlendOp o) {
     return VK_BLEND_OP_ADD;
 }
 
+// TOV_GPU_CENSUS=1: log once per distinct value which optional GPU features the game asks for (texture formats, mip ranges,
+// gamma, render target formats), to decide which approximations matter.
+void Census(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void Census(const char* fmt, ...) {
+    static const bool on = getenv("TOV_GPU_CENSUS") != nullptr;
+    if (!on) return;
+    char line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    static std::set<std::string> seen;
+    if (seen.insert(line).second) fprintf(stderr, "[census] %s\n", line);
+}
+
 VkFormat ColorFormatFor(xenos::ColorRenderTargetFormat f) {
     switch (f) {
         case xenos::ColorRenderTargetFormat::k_2_10_10_10:
@@ -825,6 +843,8 @@ struct TargetSet {
 };
 
 TargetSet CurrentTargets(uint32_t color_mask_bits /* which RTs the pixel shader writes */) {
+    Census("render target color format %u, depth format %u", unsigned(Reg<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO).color_format),
+           unsigned(Reg<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO).depth_format));
     TargetSet t;
     const auto surf = Reg<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
     const uint32_t pitch = std::max<uint32_t>(surf.surface_pitch, 8);
@@ -1009,7 +1029,8 @@ VkSamplerAddressMode MapClamp(xenos::ClampMode m) {
 
 VkSampler SamplerFor(const xenos::xe_gpu_texture_fetch_t& f) {
     const uint64_t key = (uint64_t(f.clamp_x) << 0) | (uint64_t(f.clamp_y) << 3) | (uint64_t(f.clamp_z) << 6) | (uint64_t(f.mag_filter) << 9) |
-                         (uint64_t(f.min_filter) << 11) | (uint64_t(f.mip_filter) << 13) | (uint64_t(f.aniso_filter) << 15) | (uint64_t(f.border_color) << 18);
+                         (uint64_t(f.min_filter) << 11) | (uint64_t(f.mip_filter) << 13) | (uint64_t(f.aniso_filter) << 15) | (uint64_t(f.border_color) << 18) |
+                         (uint64_t(f.mip_min_level) << 20) | (uint64_t(f.mip_max_level) << 24) | (uint64_t(f.lod_bias & 0x3FF) << 28);
     auto it = g_samplers.find(key);
     if (it != g_samplers.end()) return it->second;
     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -1019,7 +1040,11 @@ VkSampler SamplerFor(const xenos::xe_gpu_texture_fetch_t& f) {
     ci.addressModeU = MapClamp(f.clamp_x);
     ci.addressModeV = MapClamp(f.clamp_y);
     ci.addressModeW = MapClamp(f.clamp_z);
-    ci.maxLod = 0.0f;
+    // "Base map" keeps sampling level 0. The LOD bias has 5 fractional bits.
+    const bool base_map = f.mip_filter == xenos::TextureFilter::kBaseMap;
+    ci.minLod = base_map ? 0.0f : float(f.mip_min_level);
+    ci.maxLod = base_map ? 0.0f : std::max(float(f.mip_max_level), ci.minLod);
+    ci.mipLodBias = float(f.lod_bias) / 32.0f;
     ci.borderColor = f.border_color == xenos::BorderColor::k_ABGR_Black ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK : VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
     VkSampler s;
     VK_CHECK(vkCreateSampler(g_dev, &ci, nullptr, &s));
@@ -1063,6 +1088,8 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
     xenos::xe_gpu_texture_fetch_t f;
     memcpy(&f, &g_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + fc * 6], sizeof(f));
     if (f.type != xenos::FetchConstantType::kTexture) return dummy_bound;
+    Census("texture fmt %u dim %u mips %u..%u mipfilter %u packed %u signs %u%u%u%u", unsigned(f.format), unsigned(f.dimension), f.mip_min_level,
+           f.mip_max_level, unsigned(f.mip_filter), f.packed_mips, unsigned(f.sign_x), unsigned(f.sign_y), unsigned(f.sign_z), unsigned(f.sign_w));
     VkSampler sampler = SamplerFor(f);
     const uint32_t phys = (f.base_address << 12) & 0x1FFFFFFF;
     if (dim != 3 && dim != 2) {
@@ -1070,12 +1097,12 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
         if (it != g_resolved.end()) return {it->second.view, sampler};
     }
     // Memory-backed texture.
-    char keybuf[96];
-    snprintf(keybuf, sizeof(keybuf), "%08x:%u:%u:%u:%u:%u:%u:%u:%u:%u", f.base_address, unsigned(f.format), unsigned(f.dimension), f.size_2d.width,
+    char keybuf[128];
+    snprintf(keybuf, sizeof(keybuf), "%08x:%08x:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u", f.base_address, f.mip_address, f.mip_max_level, f.packed_mips, unsigned(f.format), unsigned(f.dimension), f.size_2d.width,
              f.size_2d.height, f.size_2d.stack_depth, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
     Texture& tex = g_textures[keybuf];
-    const uint32_t bytes = TextureGuestBytes(f);
-    if (!bytes) {
+    const TextureExtent bytes = TextureGuestBytes(f);
+    if (!bytes.base) {
         static bool warned[64];
         const unsigned fmt = unsigned(f.format);
         if (fmt < 64 && !warned[fmt]) {
@@ -1085,14 +1112,14 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
         return dummy_bound;
     }
     if (tex.checked_frame != g_frame_counter || !tex.image.valid()) {
-        const uint64_t h = HashGuest(GpuAddr(phys), bytes);
+        const uint64_t h = HashGuest(GpuAddr(phys), bytes.base) ^ (bytes.mips ? HashGuest(GpuAddr(f.mip_address << 12), bytes.mips) * 3 : 0);
         tex.checked_frame = g_frame_counter;
         const bool force_dump = getenv("TOV_GPU_DUMP_TEX") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2;
         if (!tex.image.valid() || h != tex.hash || force_dump) {
             DecodedTexture d;
             if (getenv("TOV_GPU_TRACE"))
                 fprintf(stderr, "[tex] fc %u addr %08x fmt %u dim %u %ux%u pitch %u tiled %u endian %u swizzle %03x bytes %u\n", fc, phys, unsigned(f.format), unsigned(f.dimension),
-                        f.size_2d.width + 1, f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle, bytes);
+                        f.size_2d.width + 1, f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle, bytes.base);
             if (!DecodeTexture(f, d)) {
                 static uint32_t warned = 0;
                 if (warned++ < 8) fprintf(stderr, "[tov] texture format %u not supported yet\n", unsigned(f.format));
@@ -1102,20 +1129,25 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             if (tex.image.valid()) g_frames[g_frame].retired.push_back(tex.image);
             const bool volume = d.volume;
             const uint32_t layers = d.depth;
+            const uint32_t levels = uint32_t(d.level_offsets.size());
             tex.image = CreateImage(d.format, d.width, d.height, layers, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, volume,
                                     volume ? VK_IMAGE_VIEW_TYPE_3D : (d.cube ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D), VK_IMAGE_ASPECT_COLOR_BIT,
-                                    SwizzleFor(f.swizzle, d.replicate_r));
+                                    SwizzleFor(f.swizzle, d.replicate_r), levels);
             VkDeviceSize off;
             uint8_t* dst = RingAlloc(d.data.size(), 16, &off);
             memcpy(dst, d.data.data(), d.data.size());
             Barrier(tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            VkBufferImageCopy c{};
-            c.bufferOffset = off;
-            c.bufferRowLength = ((d.width + d.block_width - 1) / d.block_width) * d.block_width;
-            c.bufferImageHeight = ((d.height + d.block_height - 1) / d.block_height) * d.block_height;
-            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, volume ? 1u : layers};
-            c.imageExtent = {d.width, d.height, volume ? layers : 1};
-            vkCmdCopyBufferToImage(Cmd(), g_frames[g_frame].ring.buffer, tex.image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            std::vector<VkBufferImageCopy> copies(levels);
+            for (uint32_t l = 0; l < levels; ++l) {
+                VkBufferImageCopy& c = copies[l];
+                const uint32_t w = std::max(d.width >> l, 1u), h_ = std::max(d.height >> l, 1u);
+                c.bufferOffset = off + d.level_offsets[l];
+                c.bufferRowLength = ((w + d.block_width - 1) / d.block_width) * d.block_width;
+                c.bufferImageHeight = ((h_ + d.block_height - 1) / d.block_height) * d.block_height;
+                c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, volume ? 1u : layers};
+                c.imageExtent = {w, h_, volume ? layers : 1};
+            }
+            vkCmdCopyBufferToImage(Cmd(), g_frames[g_frame].ring.buffer, tex.image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies.data());
             Barrier(tex.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             tex.hash = h;
             // TOV_GPU_DUMP_TEX=<dir>: every texture of the traced frame as it is in guest memory, <addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw,
@@ -1125,17 +1157,21 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
                 snprintf(path, sizeof(path), "%s/%08x_f%u_d%u_%ux%u_p%u_t%u_e%u_s%03x.raw", dump, phys, unsigned(f.format), unsigned(f.dimension), f.size_2d.width + 1,
                          f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
                 if (FILE* fp = fopen(path, "wb")) {
-                    fwrite(Ptr<uint8_t>(GpuAddr(phys)), 1, bytes, fp);
+                    fwrite(Ptr<uint8_t>(GpuAddr(phys)), 1, bytes.base, fp);
                     fclose(fp);
                 }
             }
-            // The same texture after detiling and endian swap, still in its Vulkan block format: <addr>_vk<VkFormat>_<w>x<h>.dec
+            // The same texture after detiling and endian swap, still in its Vulkan block format, one file per mip level (2D only):
+            // <addr>_vk<VkFormat>_<w>x<h>_mip<level>.dec. tools/mip_check.py compares each level with the one above.
             if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
-                char path[512];
-                snprintf(path, sizeof(path), "%s/%08x_vk%u_%ux%u.dec", dump, phys, unsigned(d.format), d.width, d.height);
-                if (FILE* fp = fopen(path, "wb")) {
-                    fwrite(d.data.data(), 1, d.data.size(), fp);
-                    fclose(fp);
+                for (uint32_t l = 0; l < levels; ++l) {
+                    char path[512];
+                    snprintf(path, sizeof(path), "%s/%08x_vk%u_%ux%u_mip%u.dec", dump, phys, unsigned(d.format), d.width, d.height, l);
+                    if (FILE* fp = fopen(path, "wb")) {
+                        const size_t end = l + 1 < levels ? d.level_offsets[l + 1] : d.data.size();
+                        fwrite(d.data.data() + d.level_offsets[l], 1, end - d.level_offsets[l], fp);
+                        fclose(fp);
+                    }
                 }
             }
             // TOV_GPU_DUMP_TEX=<dir>: decoded 8-bit RGBA textures of the traced frame as <addr>.ppm (colour) and <addr>_a.pgm (alpha).
@@ -1785,28 +1821,36 @@ uint64_t FrameCounter() { return g_frame_counter; }
 
 void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     if (!Init()) return;
-    BeginFrame();
-    EndRendering();
-    Frame& f = g_frames[g_frame];
-    // Pump window events; closing the window ends the process.
+    // Pump window events; closing the window ends the process. F11 toggles fullscreen.
+    bool resized = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         input::OnEvent(ev);
         if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) _exit(0);
+        // Wayland never reports the swapchain out of date on a resize, so follow the window's size event.
+        if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) resized = true;
+        if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F11 && !ev.key.repeat)
+            SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
     }
-
+    if (resized) {
+        vkDeviceWaitIdle(g_dev);
+        CreateSwapchain();
+    }
+    BeginFrame();
+    EndRendering();
+    Frame& f = g_frames[g_frame];
     auto it = g_resolved.find(front_phys & 0x1FFFFFFF);
     if (it == g_resolved.end()) it = g_resolved.find(g_last_resolved);
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(g_dev, g_swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-        // The semaphore may have been signalled; recreate the swapchain and skip this frame.
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+        // Nothing was acquired; recreate the swapchain and skip this frame.
         FlushAndWait();
         vkDeviceWaitIdle(g_dev);
         CreateSwapchain();
         return;
     }
-    VK_CHECK(r);
+    if (r != VK_SUBOPTIMAL_KHR) VK_CHECK(r);  // suboptimal: draw it, recreate after presenting
     VkImage sc = g_sc_images[index];
     auto sc_barrier = [&](VkImageLayout from, VkImageLayout to) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -1897,11 +1941,26 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
             vkCmdCopyImageToBuffer(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_frames[g_frame].ring.buffer, 1, &c);
             shot_rgba = src.format == VK_FORMAT_R8G8B8A8_UNORM;
         }
+        // Scale to the window keeping the picture's proportions, black bars around it.
+        const uint64_t ww = g_sc_extent.width, wh = g_sc_extent.height;
+        uint32_t dw = g_sc_extent.width, dh = g_sc_extent.height;
+        if (ww * src.height > wh * src.width)
+            dw = uint32_t(wh * src.width / src.height);
+        else
+            dh = uint32_t(ww * src.height / src.width);
+        const int32_t dx = int32_t((g_sc_extent.width - dw) / 2), dy = int32_t((g_sc_extent.height - dh) / 2);
+        if (dx || dy) {
+            const VkClearColorValue bars{{0.0f, 0.0f, 0.0f, 1.0f}};
+            const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(Cmd(), sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &bars, 1, &all);
+            sc_barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[1] = {int32_t(src.width), int32_t(src.height), 1};
-        blit.dstOffsets[1] = {int32_t(g_sc_extent.width), int32_t(g_sc_extent.height), 1};
+        blit.dstOffsets[0] = {dx, dy, 0};
+        blit.dstOffsets[1] = {dx + int32_t(dw), dy + int32_t(dh), 1};
         vkCmdBlitImage(Cmd(), src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
         Barrier(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     } else {

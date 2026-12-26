@@ -88,7 +88,9 @@ Controller: the first SDL gamepad is port 0 (standard layout, south = A). Withou
 arrows = D-pad, WASD = left stick, J/Space = A, K/Backspace = B, U = X, I = Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
 
 Texture formats: the common 8-bit, 16-bit, 8888, DXT1-5, DXN and float formats, plus DXT3A and DXT5A (expanded to one 8-bit channel the shaders read as r, r, r, r); CTX1, DXT3A_AS_1_1_1_1, 8_A and 8_B are not supported and `[tov] texture format N ... not supported` names the first fetch that uses one (it is sampled as a placeholder).
-Known gaps: no mip levels, EDRAM aliasing only between layouts with the same sample pitch, no depth resolves, no memexport,
+Known gaps: no mips for volume textures, EDRAM aliasing only between layouts with the same sample pitch, no memexport,
+
+**Textures and window** (issue 52). 2D and cube textures are decoded with their mip chain, packed tail included (`gpu_texture.cpp`, layout after Xenia's `texture_util.cc`); the sampler takes the LOD range and bias from the fetch constant. Check a chain with `TOV_GPU_DUMP_TEX=<dir>` plus a traced frame, then `python3 tools/mip_check.py <dir>`: on the Japan title, lower quarter and first battle every level matches the one above (median difference 1.2 to 1.8 of 255, against 27 to 38 for a mirrored control). Depth resolves are implemented. `TOV_GPU_CENSUS=1` logs once each texture format, mip range, gamma flag and render-target format the game asks for; up to the first battle it asks for no gamma, no cube texture and no format the decoder lacks. The window keeps the picture's proportions (black bars) when resized or fullscreen (F11).
 gamma, cube-map face conversion approximated.
 
 ## Field facts found with `tools/guest_mem.py` and `tools/play_live.py` (x360-jp, observed on three runs)

@@ -17,7 +17,7 @@ The recompiled Xbox 360 program talks to the GPU the way the console does: it wr
 
 ## Consequences
 
-- The shortcut in 5 is exact only while the game keeps the same layout for the same EDRAM area. Known gaps: no mip levels, aliasing only between layouts of equal sample pitch, no depth resolves, no memexport, gamma not applied. They are tracked in issue #52 and are fixed when a scene shows a defect that leads to one.
+- The shortcut in 5 is exact only while the game keeps the same layout for the same EDRAM area. Known gaps: no mips for volume textures, aliasing only between layouts of equal sample pitch, no memexport, gamma not applied. They are tracked in issue #52 and are fixed when a scene shows a defect that leads to one.
 - Translating to GLSL (rather than emitting SPIR-V directly) costs a compile step per new shader, hidden by the cache, and keeps the translation readable in dumps.
 - glslang is a build dependency (`tools/build_glslang.sh`), not a runtime one.
 - The renderer is Linux-tested only so far; Windows follows the same Vulkan and SDL3 path but is untested.
