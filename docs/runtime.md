@@ -130,7 +130,7 @@ Known gaps: no mips for volume textures, EDRAM aliasing only between layouts wit
   `0x17cff000`, the battle talk table near `0x188b0000`; every entry has a Japanese and an English variant, `\x04(YUR)` is the speaker, `\t(VS02_010)` the voice).
 - Poking the language field of a running game (`/proc/PID/mem`, offset 16 of the object above, to 0) switched the tutorial window and its text to Japanese at once, which
   is how the cause was confirmed; English remains the right choice for a European or American disc, whose region values differ.
-- BACK (the field map) freezes the game, see issue 49.
+- BACK is the skit button. It was first blamed for a freeze (issue 49) that was not tied to it, see "Freezes".
 
 ## Battle models: the knights' faces (issue 50): not a bug
 
@@ -163,7 +163,7 @@ when the game thread is the one waiting), polygon offset (see below), and the ca
 
 Evidence kept: before the fix a stalled game showed `[dev+10900]` word 0 = `0x10` with no interrupt in flight, the D3D swap queue full (`dev+21624` head 0, `dev+21628` tail 6,
 `dev+16560` swap calls 6 ahead of the GPU's swap count), and `The GPU is hung!` with CPU fence ahead of GPU fence. After the fix one route run to the first battle plus the time spent in the battle intro ran 100000 swaps without a stall (earlier builds stopped after 2000 to 60000 swaps,
-on average about 40000): a limited sample, report a stall if you see one.
+on average about 40000): a limited sample. A later run (`SKITS=1 tools/route_first_battle.sh`, skits started with BACK in the lower quarter and on the avenue, then idle in the battle intro) reached 268000 frames without a stall. Report one if you see it (one unexplained shape is tracked separately: main thread waiting on 8 job events at the city exit).
 
 Seen from the other side earlier: one run had the command processor stuck in `WAIT_REG_MEM` on that same word (`0xad023000`, expected 0x10, found 0); `gpu.cpp` logs the
 scratch registers and the write-back memory when a wait is stuck.
