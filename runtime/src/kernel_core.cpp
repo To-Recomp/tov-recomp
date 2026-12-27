@@ -2,6 +2,7 @@
 #include <memory>
 #include <vector>
 #include <unistd.h>
+#include "host.h"
 #include <map>
 #include <map>
 #include <mutex>
@@ -93,11 +94,11 @@ PPC_FUNC(__imp__RtlEnterCriticalSection) {
                 std::lock_guard<std::mutex> l(g_cs_owner_mutex);
                 auto o = g_cs_owner[ctx.r3.u32];
                 fprintf(stderr, "[tov] critical section 0x%08x held for 3 s: waiter tid %d lr 0x%llx, last owner tid %d lr 0x%llx\n", ctx.r3.u32,
-                        int(gettid()), (unsigned long long)ctx.lr, int(o.first), (unsigned long long)o.second);
+                        int(tov::host::ThreadId()), (unsigned long long)ctx.lr, int(o.first), (unsigned long long)o.second);
             }
         }
     }
-    { std::lock_guard<std::mutex> l(g_cs_owner_mutex); g_cs_owner[ctx.r3.u32] = {gettid(), ctx.lr}; }
+    { std::lock_guard<std::mutex> l(g_cs_owner_mutex); g_cs_owner[ctx.r3.u32] = {tov::host::ThreadId(), ctx.lr}; }
     Ret(ctx, 0);
 }
 PPC_FUNC(__imp__RtlLeaveCriticalSection) { tov::Cs(ctx.r3.u32).unlock(); Ret(ctx, 0); }

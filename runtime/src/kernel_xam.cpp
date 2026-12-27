@@ -4,6 +4,7 @@
 #include <cmath>
 #include <atomic>
 #include <dirent.h>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -81,8 +82,8 @@ std::string PackageDir(uint32_t type, const std::string& file) {
     return ContentRoot() + "/" + std::to_string(kDeviceHost) + "/" + t + "/" + file;
 }
 void MakeDirs(const std::string& path) {
-    for (size_t i = 1; i <= path.size(); ++i)
-        if (i == path.size() || path[i] == '/') mkdir(path.substr(0, i).c_str(), 0755);
+    std::error_code ec;
+    std::filesystem::create_directories(path, ec);
 }
 std::string Utf16BeToUtf8(uint32_t guest, uint32_t units) {
     std::string out;

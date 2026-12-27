@@ -15,11 +15,12 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
 target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
-target_compile_options(tov PRIVATE -march=x86-64-v3 -fno-strict-aliasing -w)
+# Zig's clang spells the CPU level x86_64_v3.
+target_compile_options(tov PRIVATE $<IF:$<BOOL:${WIN32}>,-mcpu=x86_64_v3,-march=x86-64-v3> -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).
 target_compile_definitions(tov PRIVATE "PPC_CALL_INDIRECT_FUNC(x)=tov::CallIndirect(ctx,base,x)")
 target_compile_options(tov PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/indirect.h)
@@ -28,10 +29,18 @@ set(TOV_TRACE_FILE "" CACHE FILEPATH "list of TOV_TRACE(<hex address>); lines fo
 if(TOV_TRACE_FILE)
     target_compile_definitions(tov PRIVATE "TOV_TRACE_FILE=\"${TOV_TRACE_FILE}\"")
 endif()
-find_package(PkgConfig REQUIRED)
 find_package(Vulkan REQUIRED)
-pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
+if(WIN32)
+    target_compile_definitions(tov PRIVATE _FILE_OFFSET_BITS=64)  # off_t, stat: disc files past 2 GiB
+    # Cross-built by tools/build_windows.sh: TOV_SDL3 is a mingw SDL3 prefix (include/SDL3, lib/libSDL3.dll.a, bin/SDL3.dll).
+    set(TOV_SDL3 "" CACHE PATH "mingw SDL3 prefix")
+    target_include_directories(tov PRIVATE ${TOV_SDL3}/include)
+    target_link_libraries(tov PRIVATE Vulkan::Vulkan ${TOV_SDL3}/lib/libSDL3.dll.a winmm)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+    target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
+endif()
 
 # Shader compilation needs glslang's libraries (the Xenos shaders are translated to GLSL and compiled in the process): build them with
 # tools/build_glslang.sh and pass the prefix as TOV_GLSLANG.
@@ -47,6 +56,6 @@ target_link_libraries(tov PRIVATE glslang::glslang glslang::SPIRV glslang::glsla
 set(TOV_FFMPEG "" CACHE PATH "prefix of a static ffmpeg with the xma2 decoder (tools/build_ffmpeg.sh)")
 if(TOV_FFMPEG)
     target_include_directories(tov PRIVATE ${TOV_FFMPEG}/include)
-    target_link_libraries(tov PRIVATE ${TOV_FFMPEG}/lib/libavcodec.a ${TOV_FFMPEG}/lib/libavutil.a m)
+    target_link_libraries(tov PRIVATE ${TOV_FFMPEG}/lib/libavcodec.a ${TOV_FFMPEG}/lib/libavutil.a $<IF:$<BOOL:${WIN32}>,bcrypt,m>)
     target_compile_definitions(tov PRIVATE TOV_HAVE_FFMPEG)
 endif()

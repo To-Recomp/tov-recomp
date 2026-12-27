@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include "host.h"
 #include <vector>
 
 #include "guest.h"
@@ -384,7 +385,7 @@ PPC_FUNC(__imp__KeSetAffinityThread) {
 PPC_FUNC(__imp__ExTerminateThread) {
     tov::Log("ExTerminateThread(0x%x)\n", ctx.r3.u32);
     if (t_self) FinishThread(t_self, ctx.r3.u32);
-    pthread_exit(nullptr);
+    tov::host::ExitThread();
 }
 
 // KeDelayExecutionThread(mode, alertable, interval*)

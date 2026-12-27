@@ -4,13 +4,13 @@
 #include <chrono>
 #include <atomic>
 #include "guest.h"
+#include "host.h"
 
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
-#include <sys/mman.h>
 #include <unistd.h>
 
 namespace tov {
@@ -19,7 +19,6 @@ uint8_t* g_base = nullptr;
 bool g_log = false;
 
 namespace {
-constexpr uint64_t kSpace = 0x100000000ull;
 constexpr uint32_t kPage = 0x1000;
 std::mutex g_alloc_mutex;
 uint32_t g_stack_next = 0x70000000;     // 0x70000000..0x7FFFFFFF: guest stacks and thread blocks
@@ -34,7 +33,7 @@ uint32_t Bump(uint32_t& cursor, uint32_t limit, uint32_t size, uint32_t align) {
         return 0;
     }
     cursor = end;
-    return start;  // pages are untouched mmap memory: zero filled
+    return start;  // pages are untouched memory: zero filled
 }
 }  // namespace
 
@@ -47,28 +46,8 @@ void Log(const char* fmt, ...) {
 }
 
 bool MapGuestMemory() {
-    void* p = mmap(nullptr, kSpace, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) {
-        perror("mmap of the 4 GiB guest space");
-        return false;
-    }
-    g_base = static_cast<uint8_t*>(p);
-    // The 512 MiB of physical memory is visible at 0xA0000000, 0xC0000000 and 0xE0000000 (cached / write-combined / uncached
-    // views of the same pages): the game hands the GPU one view and reads or writes through another.
-    constexpr uint64_t kPhysical = 0x20000000ull;
-    const int fd = memfd_create("tov-physical", 0);
-    if (fd < 0 || ftruncate(fd, kPhysical) != 0) {
-        perror("physical memory backing");
-        return false;
-    }
-    for (uint64_t view : {0xA0000000ull, 0xC0000000ull, 0xE0000000ull}) {
-        if (mmap(g_base + view, kPhysical, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) {
-            perror("physical memory view");
-            return false;
-        }
-    }
-    close(fd);
-    return true;
+    g_base = host::MapGuestSpace();
+    return g_base != nullptr;
 }
 
 // Virtual heap 0x10000000..0x6FFFFFFF: first-fit over an address-ordered free map, coalesced on free.
@@ -103,7 +82,7 @@ bool FreeVirtual(uint32_t addr, uint32_t size) {
     const uint32_t len = a->second;
     (void)size;
     g_allocs.erase(a);
-    madvise(g_base + addr, len, MADV_DONTNEED);  // anonymous private pages read as zero afterwards
+    host::DiscardPages(g_base + addr, len);
     auto& free = FreeMap();
     uint32_t start = addr, end = addr + len;
     auto next = free.lower_bound(start);

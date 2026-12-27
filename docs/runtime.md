@@ -17,6 +17,15 @@ TOV_LOG=1 /var/tmp/tov-build/runtime/tov --pe /var/tmp/tov-input/x360-jp/default
 
 The generated code compiles to a 24 MB executable in about 30 s on 4 jobs. `TOV_CACHE` sets the writable directory standing in for the console's cache partition (default `/var/tmp/tov-save/cache`).
 
+## Windows build and run
+
+`tools/build_windows.sh <ppc dir> <kernel_stubs.cpp> <simde dir>` cross-builds `tov.exe` on Linux with the Zig release pinned in `tools/zig.pin` (glslang and ffmpeg
+included, built once into `/var/tmp/tov-win`); it needs a mingw SDL3 (`TOV_SDL3`), the Vulkan headers, cmake and ninja. `tools/windows_run.sh <pack> <default.pe>
+<data> <out> [seconds] ['A=1;B=2']` sends the pack and the disc data to the Windows test machine, waits until no other game runs there, starts the game on the
+console desktop and brings back `game.log` and the screenshots. The game needs Windows 10 1803 or newer (mirrored views of guest memory); without `TOV_CACHE`, saves
+go to `%LOCALAPPDATA%/tov-recomp/save`. The operating system specifics are in `runtime/src/host.cpp`. On Windows the whole guest space below `0xA0000000` is committed
+at start (2.5 GiB of commit charge; memory is used only when touched).
+
 ## Design
 
 - **Guest memory**: one lazily backed 4 GiB mapping; the PE is copied to `0x82000000`; the indirect-call table the recompiler expects sits right after the image and is filled from `PPCFuncMappings`. Indirect calls go through `tov::CallIndirect`, which names any target with no recompiled function instead of crashing.

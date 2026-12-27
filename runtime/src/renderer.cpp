@@ -7,7 +7,8 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
-#include <fcntl.h>
+#include <filesystem>
+#include "host.h"
 #include <unistd.h>
 #include <sys/stat.h>
 #include <glslang/Public/ResourceLimits.h>
@@ -337,11 +338,10 @@ uint8_t* RingAlloc(VkDeviceSize size, VkDeviceSize align, VkDeviceSize* offset) 
 std::string CacheDir() {
     std::string dir;
     if (const char* x = getenv("XDG_CACHE_HOME")) dir = x;
-    else if (const char* h = getenv("HOME")) dir = std::string(h) + "/.cache";
-    else dir = "/var/tmp";
+    else dir = tov::host::UserCacheDir();
     dir += "/tov-recomp/shaders";
-    for (size_t i = 1; i <= dir.size(); ++i)
-        if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0755);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
     return dir;
 }
 

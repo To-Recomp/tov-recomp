@@ -2,32 +2,19 @@
 // GPL v3, see ../../LICENSE.
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include "xma.h"
 #include <iterator>
 #include <vector>
 
-#include <csignal>
-#include <unistd.h>
-
 #include "guest.h"
+#include "host.h"
 
 PPC_EXTERN_FUNC(_xstart);
 
 namespace tov { extern std::string g_data_root, g_cache_root; extern uint32_t g_game_region, g_language; }
-
-static void OnFault(int sig, siginfo_t* info, void*) {
-    const uint8_t* addr = static_cast<const uint8_t*>(info->si_addr);
-    char buf[160];
-    int n;
-    if (addr >= tov::g_base && addr < tov::g_base + 0x100000000ull)
-        n = snprintf(buf, sizeof buf, "[tov] fatal signal %d: guest address 0x%08llx\n", sig, (unsigned long long)(addr - tov::g_base));
-    else
-        n = snprintf(buf, sizeof buf, "[tov] fatal signal %d: host address %p\n", sig, (const void*)addr);
-    (void)!write(2, buf, n);
-    _exit(139);
-}
 
 int main(int argc, char** argv) {
     const char* pe_path = nullptr;
@@ -41,11 +28,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: tov --pe <default.pe> [--data <extracted disc data directory>] [--region <XEX region flags>] [--language <X_LANGUAGE>]\n");
         return 2;
     }
+    tov::host::Init();
     tov::g_log = getenv("TOV_LOG") != nullptr;
     if (data) tov::g_data_root = data;
-    tov::g_cache_root = getenv("TOV_CACHE") ? getenv("TOV_CACHE") : "/var/tmp/tov-save/cache";
-    std::string mk = "mkdir -p '" + tov::g_cache_root + "'";
-    if (system(mk.c_str()) != 0) return 1;
+    tov::g_cache_root = getenv("TOV_CACHE") ? getenv("TOV_CACHE") : tov::host::DefaultCacheRoot();
+    std::error_code ec;
+    std::filesystem::create_directories(tov::g_cache_root, ec);
+    if (ec) {
+        fprintf(stderr, "cannot create %s: %s\n", tov::g_cache_root.c_str(), ec.message().c_str());
+        return 1;
+    }
 
     std::ifstream f(pe_path, std::ios::binary);
     const std::vector<uint8_t> pe((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -56,11 +48,7 @@ int main(int argc, char** argv) {
     if (!tov::MapGuestMemory() || !tov::LoadImage(pe.data(), pe.size())) return 1;
     tov::xma::Init();
 
-    struct sigaction sa{};
-    sa.sa_sigaction = OnFault;
-    sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGBUS, &sa, nullptr);
+    tov::host::InstallFaultHandler(tov::g_base);
 
     tov::Log("starting at the entry point\n");
     const uint32_t result = tov::CallGuest(_xstart);

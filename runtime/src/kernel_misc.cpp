@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include "host.h"
 
 #include "format.h"
 #include "guest.h"
@@ -120,7 +121,7 @@ std::atomic<uint32_t>& SpinOwner(uint32_t guest) {
 }
 void SpinAcquire(uint32_t guest, uint64_t lr) {
     std::atomic<uint32_t>& owner = SpinOwner(guest);
-    const uint32_t me = uint32_t(gettid());
+    const uint32_t me = uint32_t(tov::host::ThreadId());
     uint32_t expected = 0;
     const auto start = std::chrono::steady_clock::now();
     bool reported = false;

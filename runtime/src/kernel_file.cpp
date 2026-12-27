@@ -2,13 +2,14 @@
 // Read only. GPL v3, see ../../LICENSE.
 #include <algorithm>
 #include <dirent.h>
-#include <fcntl.h>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "host.h"
 
 #include "format.h"
 #include "guest.h"
@@ -137,8 +138,9 @@ static void OpenCommon(PPCContext& ctx, uint32_t disposition, uint32_t options) 
         return Ret(ctx, kStatusObjectNameNotFound);
     }
     if (!r.exists) {
-        if (options & 1) mkdir(r.host.c_str(), 0755);
-        else close(open(r.host.c_str(), O_CREAT | O_WRONLY, 0644));
+        std::error_code ec;
+        if (options & 1) std::filesystem::create_directory(r.host, ec);
+        else tov::host::CreateEmptyFile(r.host);
     } else if (r.writable && (disposition == 0 || disposition == 4 || disposition == 5)) {
         truncate(r.host.c_str(), 0);
     }
@@ -148,7 +150,7 @@ static void OpenCommon(PPCContext& ctx, uint32_t disposition, uint32_t options) 
         return Ret(ctx, kStatusNoSuchFile);
     }
     const bool dir = S_ISDIR(st.st_mode);
-    const int fd = open(r.host.c_str(), dir ? O_RDONLY | O_DIRECTORY : (r.writable ? O_RDWR : O_RDONLY));
+    const int fd = tov::host::OpenFile(r.host, r.writable, dir);
     if (fd < 0) {
         IoStatus(ctx.r6.u32, kStatusNoSuchFile, 0);
         return Ret(ctx, kStatusNoSuchFile);
@@ -174,7 +176,7 @@ PPC_FUNC(__imp__NtWriteFile) {
         if (ctx.r10.u32) it->second.position = Load64(ctx.r10.u32);
         f = it->second;
     }
-    const ssize_t n = pwrite(f.fd, Ptr<void>(ctx.r8.u32), ctx.r9.u32, f.position);
+    const ssize_t n = tov::host::WriteAt(f.fd, Ptr<void>(ctx.r8.u32), ctx.r9.u32, f.position);
     const uint32_t status = n < 0 ? kStatusNotImplemented : kStatusSuccess;
     if (n > 0) { std::lock_guard<std::mutex> lock(g_files_mutex); g_files[ctx.r3.u32].position = f.position + n; }
     IoStatus(ctx.r7.u32, status, n < 0 ? 0 : uint32_t(n));
@@ -208,7 +210,7 @@ PPC_FUNC(__imp__NtReadFile) {
         f.position = it->second.position;
     }
     const uint32_t len = ctx.r9.u32;
-    const ssize_t n = pread(f.fd, Ptr<void>(ctx.r8.u32), len, f.position);
+    const ssize_t n = tov::host::ReadAt(f.fd, Ptr<void>(ctx.r8.u32), len, f.position);
     if (n < 0) { IoStatus(ctx.r7.u32, kStatusNoSuchFile, 0); return Ret(ctx, kStatusNoSuchFile); }
     {
         std::lock_guard<std::mutex> lock(g_files_mutex);
@@ -280,7 +282,9 @@ PPC_FUNC(__imp__NtSetInformationFile) {
         case 10: {  // FILE_RENAME_INFORMATION: replace flag (1, padded to 4), root directory handle (4), ANSI_STRING name
             const uint32_t name = ctx.r5.u32 + 8;
             const Resolved to = Resolve(GuestString(Load32(name + 4), Load16(name)));
-            if (to.host.empty() || !to.writable || rename(f.path.c_str(), to.host.c_str()) != 0) {
+            std::error_code ec;  // replaces an existing target on both systems
+            if (!to.host.empty() && to.writable) std::filesystem::rename(f.path, to.host, ec);
+            if (to.host.empty() || !to.writable || ec) {
                 IoStatus(ctx.r4.u32, kStatusNotImplemented, 0);
                 return Ret(ctx, kStatusNotImplemented);
             }
