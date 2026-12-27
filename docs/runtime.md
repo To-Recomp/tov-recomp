@@ -163,7 +163,7 @@ when the game thread is the one waiting), polygon offset (see below), and the ca
 
 Evidence kept: before the fix a stalled game showed `[dev+10900]` word 0 = `0x10` with no interrupt in flight, the D3D swap queue full (`dev+21624` head 0, `dev+21628` tail 6,
 `dev+16560` swap calls 6 ahead of the GPU's swap count), and `The GPU is hung!` with CPU fence ahead of GPU fence. After the fix one route run to the first battle plus the time spent in the battle intro ran 100000 swaps without a stall (earlier builds stopped after 2000 to 60000 swaps,
-on average about 40000): a limited sample. A later run (`SKITS=1 tools/route_first_battle.sh`, skits started with BACK in the lower quarter and on the avenue, then idle in the battle intro) reached 268000 frames without a stall. Report one if you see it (one unexplained shape is tracked separately: main thread waiting on 8 job events at the city exit).
+on average about 40000): a limited sample. A later run (`SKITS=1 tools/route_first_battle.sh`, skits started with BACK in the lower quarter and on the avenue, then idle in the battle intro) reached 268000 frames without a stall. Report one if you see it.
 
 Seen from the other side earlier: one run had the command processor stuck in `WAIT_REG_MEM` on that same word (`0xad023000`, expected 0x10, found 0); `gpu.cpp` logs the
 scratch registers and the write-back memory when a wait is stuck.
@@ -174,6 +174,9 @@ What the stall report prints now (`TOV_GPU_STALL_SECONDS`, once): the guest thre
 command-processor events. A wait that is not in the journal's `D` list is still blocked. The signal journal alone did not show a lost wake-up: the idle workers wait for jobs
 nobody posts because the game thread is the one blocked, so use the backtraces below as well.
 
+- The blocked list of the report only shows **kernel waits**. A frozen game thread usually spins in guest code (`sub_820B1298` fence wait, `sub_820B4A60` command-buffer
+  space wait), so it is not listed; get it from the backtraces. The thread `sub_823E17A8`, waiting on 8 events from `sub_82148DE0`, is a service thread that waits
+  like this in a healthy game too: it is not a sign of a freeze (issue 55 was this misreading).
 - Starting points for reading a frozen game: the stall report plus `gdb -p PID -batch -ex 'thread apply all bt 14'` (attach when `no frame for 10 s` appears; the game stays
   alive, so read its memory with `tools/guest_mem.py read/find`), and reading `dev` (guest `0x1005f580`): `+10896` fence pointer, `+10900` interrupt hand-shake block,
   `+10908` next fence, `+10952` ring position, `+16560` swap calls, `+21624`/`+21628` swap queue head/tail. `tools/guest_mem.py find PID --word 0x1005F580` finds pointers.
