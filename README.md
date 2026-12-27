@@ -12,7 +12,7 @@ Status: M1, boot. The Xbox 360 Japan build is recompiled, compiled and starts on
 - `tools/xiso.py ls|extract|diff`: read-only XDVDFS lister and extractor for Xbox 360 images (data files only; nothing is decrypted).
 - `tools/ps3iso.py ls|extract|diff`: the same for decrypted PS3 images; joins files stored as several extents.
 - `tools/svo.py file.svo...`: lists the entries of a `.svo` (FPS4) archive; format notes in `docs/svo.md`.
-- `tools/scel.py file.dat...`: lists the entry table of a `SCENARIO.DAT` (TO8SCEL); format notes in `docs/data.md`.
+- `tools/scel.py file.dat...`: lists the entry table of a `SCENARIO.DAT` (TO8SCEL), `--check` decompresses every payload; `tools/tss.py`: disassembles and checks the scripts inside; `tools/snd_tables.py`: reads the `.se3` banks, `StrConfig.stp` and the `.spb` index (`--check` on the `snd` directory); format notes in `docs/data.md`.
 - `xenon/` and `tools/xenon_prepare.py`: the PowerPC front end (fork of XenonRecomp, no decryption code) and the driver that turns a plain PE into C++ outside the repository (`docs/xenon.md`).
 - `runtime/`, `tools/gen_import_stubs.py`: the host runtime that runs the recompiled code (`docs/runtime.md`). The recompiled x360-jp build starts and runs its initialisation; it does not render yet.
 - `tools/input_check.py <path>...`: says whether a file or folder is the plain input `prepare` accepts (`docs/input.md`), or what to supply instead.
