@@ -18,6 +18,8 @@ file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_
 add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
 target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
+# The GPU emulation is on the frame's critical path: optimized even when the generated code is built at -O1.
+set_source_files_properties(src/renderer.cpp src/gpu.cpp src/gpu_texture.cpp PROPERTIES COMPILE_OPTIONS -O3)
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
 # Zig's clang spells the CPU level x86_64_v3.
 target_compile_options(tov PRIVATE $<IF:$<BOOL:${WIN32}>,-mcpu=x86_64_v3,-march=x86-64-v3> -fno-strict-aliasing -w)

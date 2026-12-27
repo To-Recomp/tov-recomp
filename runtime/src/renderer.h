@@ -20,6 +20,10 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
 void Resolve();
 // The game presented a frame: front buffer description from the swap packet, and the fetch constant it describes.
 void Swap(uint32_t front_phys, uint32_t width, uint32_t height);
+// Vertex data is uploaded once per frame and reused by later draws of the same range (predicated tiling replays every
+// draw). The CPU may rewrite vertices in place only after learning that the GPU read them: the command processor calls
+// this at every point where it can learn that (memory writes, interrupts, waits, cache flush requests).
+void ForgetVertexUploads();
 // Number of frames presented so far.
 uint64_t FrameCounter();
 
