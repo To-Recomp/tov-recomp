@@ -26,6 +26,14 @@ console desktop and brings back `game.log` and the screenshots. The game needs W
 go to `%LOCALAPPDATA%/tov-recomp/save`. The operating system specifics are in `runtime/src/host.cpp`. On Windows the whole guest space below `0xA0000000` is committed
 at start (2.5 GiB of commit charge; memory is used only when touched).
 
+## Frame rate
+
+`TOV_GPU_STATS=1` prints every 5 s the frames per second and, per frame, the draws, the vertex megabytes copied and the command processor's time (draws, of which
+textures and vertex copies; resolves; swaps; waits for the GPU). `tools/windows_run.sh` also records the machine's load and the game's busiest threads (`load.txt`), and
+waits for a quiet machine: a measurement next to another build is worthless. The title runs at 30 frames per second. A lower-quarter street draws 2100 times a frame
+with 56 MB of vertex fetches, mostly the same ranges twice (predicated tiling): ranges are uploaded once per frame until the command processor reaches a point where
+the game can learn that the GPU read them (`ForgetVertexUploads`). Measured on the Windows test machine (i7-6700K, GTX 980): 30 fps, 29 fps in that street.
+
 ## Design
 
 - **Guest memory**: one lazily backed 4 GiB mapping; the PE is copied to `0x82000000`; the indirect-call table the recompiler expects sits right after the image and is filled from `PPCFuncMappings`. Indirect calls go through `tov::CallIndirect`, which names any target with no recompiled function instead of crashing.

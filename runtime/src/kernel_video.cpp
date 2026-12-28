@@ -108,8 +108,13 @@ PPC_FUNC(__imp__VdSetGraphicsInterruptCallback) {
     std::thread([] {
         PPCFunc* fn = FunctionAt(g_interrupt_callback);
         if (!fn) return;
+        // Absolute deadlines: a relative sleep adds its overshoot (about 1 ms on Windows) to every period, which made the
+        // game run at 56 Hz. After a long stall the schedule restarts instead of firing the missed blanks in a burst.
+        auto next = std::chrono::steady_clock::now();
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::microseconds(16667));
+            next += std::chrono::microseconds(16667);
+            std::this_thread::sleep_until(next);
+            if (const auto now = std::chrono::steady_clock::now(); now - next > std::chrono::milliseconds(100)) next = now;
             RunInterrupt(fn, 0, g_interrupt_user, 2);  // source 0 = vertical blank, delivered on CPU 2 like the console does
         }
     }).detach();

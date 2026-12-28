@@ -17,6 +17,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -25,10 +26,12 @@
 #include <cstdarg>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -94,6 +97,15 @@ struct Texture {
     uint32_t fingerprint = 0;
 };
 
+// The fetch constant fields that decide a texture's content and view. A plain array: it is looked up for every
+// texture of every draw.
+using TextureKey = std::array<uint32_t, 13>;
+struct TextureKeyHash {
+    size_t operator()(const TextureKey& k) const {
+        return std::hash<std::string_view>{}({reinterpret_cast<const char*>(k.data()), sizeof(k)});
+    }
+};
+
 struct PipelineKey {
     uint64_t vs, ps;
     uint32_t topology, cull, front_cw, rect_list, restart;
@@ -114,6 +126,15 @@ struct SampleScale { uint32_t x, y; };
 inline SampleScale MsaaScale(uint32_t msaa) { return {msaa == 2 ? 2u : 1u, msaa >= 1 ? 2u : 1u}; }
 inline RtKey MakeKey(uint32_t base, uint32_t pitch_px, uint32_t format, uint32_t msaa) { return {base, pitch_px * MsaaScale(msaa).x, format, 0}; }
 
+// Debug switches that are looked at for every draw: getenv is not free, least of all on Windows.
+bool Tracing() {
+    static const bool on = getenv("TOV_GPU_TRACE") != nullptr;
+    return on;
+}
+const char* DumpTextureDir() {
+    static const char* dir = getenv("TOV_GPU_DUMP_TEX");
+    return dir;
+}
 // ---- state ----------------------------------------------------------------------------------------------------------
 SDL_Window* g_window = nullptr;
 VkInstance g_instance = VK_NULL_HANDLE;
@@ -153,7 +174,7 @@ std::map<RtKey, Image> g_color_rts, g_depth_rts;
 std::map<uint32_t, RtKey> g_edram_owner;  // EDRAM tile base -> layout of the last draw or clear there
 std::map<uint32_t, Image> g_resolved;      // by destination physical base address
 uint32_t g_last_resolved = 0;
-std::unordered_map<std::string, Texture> g_textures;
+std::unordered_map<TextureKey, Texture, TextureKeyHash> g_textures;
 std::unordered_map<uint64_t, VkSampler> g_samplers;
 Image g_dummy_2d, g_dummy_3d, g_dummy_array;
 VkSampler g_dummy_sampler = VK_NULL_HANDLE;
@@ -262,11 +283,51 @@ void EndRendering() {
     g_rendering = false;
 }
 
+// Ranges already uploaded to the frame ring, by address, size and endian mode. An entry is valid while its generation is
+// the current one; ForgetVertexUploads and a new frame start a new generation.
+struct VertexUpload {
+    VkDeviceSize offset;
+    uint64_t generation;
+};
+std::unordered_map<uint64_t, VertexUpload> g_vertex_uploads;
+uint64_t g_vertex_generation = 1;
+
+// TOV_GPU_STATS=1: every 5 s, frames per second and, per frame, the draws, the vertex data copied and the time the
+// command processor spends in draws (of which textures and vertex copies) and in swaps.
+struct Stats {
+    using Clock = std::chrono::steady_clock;
+    const bool on = getenv("TOV_GPU_STATS") != nullptr;
+    Clock::time_point since = Clock::now();
+    uint64_t frames = 0, draws = 0, vertex_bytes = 0;
+    Clock::duration draw{}, textures{}, vertices{}, swap{}, resolve{}, gpu_wait{};
+    void EndFrame() {
+        if (!on) return;
+        ++frames;
+        const double s = std::chrono::duration<double>(Clock::now() - since).count();
+        if (s < 5.0) return;
+        const auto ms = [this](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count() / double(frames); };
+        fprintf(stderr, "[tov] gpu stats: %.1f fps, per frame %llu draws, %.1f MB vertices, draw %.1f ms (textures %.1f, vertices %.1f), resolve %.1f ms, swap %.1f ms, waiting for the GPU %.1f ms\n",
+                frames / s, (unsigned long long)(draws / frames), vertex_bytes / 1048576.0 / double(frames), ms(draw), ms(textures), ms(vertices), ms(resolve), ms(swap), ms(gpu_wait));
+        since = Clock::now();
+        frames = draws = vertex_bytes = 0;
+        draw = textures = vertices = swap = resolve = gpu_wait = {};
+    }
+} g_stats;
+// Adds the time until the end of the scope to one of the counters.
+struct Timed {
+    Stats::Clock::duration& total;
+    const Stats::Clock::time_point start = g_stats.on ? Stats::Clock::now() : Stats::Clock::time_point{};
+    ~Timed() { if (g_stats.on) total += Stats::Clock::now() - start; }
+};
+
 void BeginFrame() {
     if (g_frame_open) return;
     Frame& f = g_frames[g_frame];
     if (f.submitted) {
-        VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
+        {
+            const Timed timed{g_stats.gpu_wait};
+            VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
+        }
         VK_CHECK(vkResetFences(g_dev, 1, &f.fence));
         for (Image& i : f.retired) DestroyImage(i);
         f.retired.clear();
@@ -274,6 +335,7 @@ void BeginFrame() {
     }
     VK_CHECK(vkResetDescriptorPool(g_dev, f.sampler_pool, 0));
     f.ring_offset = 0;
+    ++g_vertex_generation;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(f.cmd, &bi));
@@ -307,7 +369,10 @@ void FlushAndWait() {
     if (!g_frame_open) return;
     SubmitFrame(false, false);
     Frame& f = g_frames[g_frame];
-    VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
+    {
+        const Timed timed{g_stats.gpu_wait};
+        VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));
+    }
     VK_CHECK(vkResetFences(g_dev, 1, &f.fence));
     for (Image& i : f.retired) DestroyImage(i);
     f.retired.clear();
@@ -315,6 +380,26 @@ void FlushAndWait() {
     // Everything recorded so far is done: restart the frame resources.
     g_rendering = false;
     BeginFrame();
+}
+
+// Vertex data of a draw, endian swapped into upload memory. The mode is a template argument so that the loop has no
+// branch and vectorizes: a town scene copies some 50 MB a frame.
+template <xenos::Endian E>
+void CopySwappedAs(uint8_t* dst, const uint8_t* src, size_t words) {
+    for (size_t i = 0; i < words; ++i) {
+        uint32_t v;
+        memcpy(&v, src + 4 * i, 4);
+        v = xenos::GpuSwap(v, E);
+        memcpy(dst + 4 * i, &v, 4);
+    }
+}
+void CopySwapped(uint8_t* dst, const uint8_t* src, size_t words, xenos::Endian endian) {
+    switch (endian) {
+        case xenos::Endian::k8in16: return CopySwappedAs<xenos::Endian::k8in16>(dst, src, words);
+        case xenos::Endian::k8in32: return CopySwappedAs<xenos::Endian::k8in32>(dst, src, words);
+        case xenos::Endian::k16in32: return CopySwappedAs<xenos::Endian::k16in32>(dst, src, words);
+        default: memcpy(dst, src, 4 * words);
+    }
 }
 
 uint8_t* RingAlloc(VkDeviceSize size, VkDeviceSize align, VkDeviceSize* offset) {
@@ -863,7 +948,7 @@ TargetSet CurrentTargets(uint32_t color_mask_bits /* which RTs the pixel shader 
         const RtKey key = MakeKey(uint32_t(ci.color_base | (ci.color_base_bit_11 << 11)), pitch, uint32_t(ci.color_format), msaa);
         Image& img = ColorRt(key, height);
         img.written = true;
-        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+        if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
             auto o = g_edram_owner.find(key.base);
             if (o == g_edram_owner.end() || o->second.pitch != key.pitch)
                 fprintf(stderr, "[tov] edram owner of base %u: sample pitch %u (draw, rt %u, mask %x)\n", key.base, key.pitch, i, color_mask_bits);
@@ -1097,10 +1182,9 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
         if (it != g_resolved.end()) return {it->second.view, sampler};
     }
     // Memory-backed texture.
-    char keybuf[128];
-    snprintf(keybuf, sizeof(keybuf), "%08x:%08x:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u", f.base_address, f.mip_address, f.mip_max_level, f.packed_mips, unsigned(f.format), unsigned(f.dimension), f.size_2d.width,
-             f.size_2d.height, f.size_2d.stack_depth, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
-    Texture& tex = g_textures[keybuf];
+    const TextureKey key{f.base_address, f.mip_address, f.mip_max_level, f.packed_mips, uint32_t(f.format), uint32_t(f.dimension), f.size_2d.width,
+                         f.size_2d.height, f.size_2d.stack_depth, f.pitch, f.tiled, uint32_t(f.endianness), f.swizzle};
+    Texture& tex = g_textures[key];
     const TextureExtent bytes = TextureGuestBytes(f);
     if (!bytes.base) {
         static bool warned[64];
@@ -1114,10 +1198,10 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
     if (tex.checked_frame != g_frame_counter || !tex.image.valid()) {
         const uint64_t h = HashGuest(GpuAddr(phys), bytes.base) ^ (bytes.mips ? HashGuest(GpuAddr(f.mip_address << 12), bytes.mips) * 3 : 0);
         tex.checked_frame = g_frame_counter;
-        const bool force_dump = getenv("TOV_GPU_DUMP_TEX") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2;
+        const bool force_dump = DumpTextureDir() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2;
         if (!tex.image.valid() || h != tex.hash || force_dump) {
             DecodedTexture d;
-            if (getenv("TOV_GPU_TRACE"))
+            if (Tracing())
                 fprintf(stderr, "[tex] fc %u addr %08x fmt %u dim %u %ux%u pitch %u tiled %u endian %u swizzle %03x bytes %u\n", fc, phys, unsigned(f.format), unsigned(f.dimension),
                         f.size_2d.width + 1, f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle, bytes.base);
             if (!DecodeTexture(f, d)) {
@@ -1152,7 +1236,7 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             tex.hash = h;
             // TOV_GPU_DUMP_TEX=<dir>: every texture of the traced frame as it is in guest memory, <addr>_f<format>_d<dim>_<w>x<h>_p<pitch>_t<tiled>_e<endian>_s<swizzle>.raw,
             // to try other decodings offline.
-            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+            if (const char* dump = DumpTextureDir(); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
                 char path[512];
                 snprintf(path, sizeof(path), "%s/%08x_f%u_d%u_%ux%u_p%u_t%u_e%u_s%03x.raw", dump, phys, unsigned(f.format), unsigned(f.dimension), f.size_2d.width + 1,
                          f.size_2d.height + 1, f.pitch, f.tiled, unsigned(f.endianness), f.swizzle);
@@ -1163,7 +1247,7 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
             }
             // The same texture after detiling and endian swap, still in its Vulkan block format, one file per mip level (2D only):
             // <addr>_vk<VkFormat>_<w>x<h>_mip<level>.dec. tools/mip_check.py compares each level with the one above.
-            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+            if (const char* dump = DumpTextureDir(); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
                 for (uint32_t l = 0; l < levels; ++l) {
                     char path[512];
                     snprintf(path, sizeof(path), "%s/%08x_vk%u_%ux%u_mip%u.dec", dump, phys, unsigned(d.format), d.width, d.height, l);
@@ -1175,7 +1259,7 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
                 }
             }
             // TOV_GPU_DUMP_TEX=<dir>: decoded 8-bit RGBA textures of the traced frame as <addr>.ppm (colour) and <addr>_a.pgm (alpha).
-            if (const char* dump = getenv("TOV_GPU_DUMP_TEX"); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2 && !volume && layers == 1 &&
+            if (const char* dump = DumpTextureDir(); dump && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2 && !volume && layers == 1 &&
                                                                 (d.format == VK_FORMAT_R8G8B8A8_UNORM || d.format == VK_FORMAT_B8G8R8A8_UNORM)) {
                 char path[512];
                 snprintf(path, sizeof(path), "%s/%08x_%ux%u.ppm", dump, phys, d.width, d.height);
@@ -1195,7 +1279,7 @@ Bound TextureFor(uint32_t fc, uint32_t dim) {
                     fclose(fp);
                 }
             }
-            if (getenv("TOV_GPU_TRACE")) {
+            if (Tracing()) {
                 fprintf(stderr, "[tex data] first texels:");
                 for (size_t i = 0; i < 16 && i < d.data.size(); ++i) fprintf(stderr, " %02x", d.data[i]);
                 size_t nz = 0;
@@ -1244,6 +1328,8 @@ void ClearAliasedTargets(bool is_fill, const TargetSet& t) {
 uint32_t g_draw_in_frame = 0;
 void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_type, uint32_t num_indices, const IndexBuffer* index) {
     if (!Init()) return;
+    const Timed timed_draw{g_stats.draw};
+    ++g_stats.draws;
     BeginFrame();
     // TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>] keeps only those draws (numbered from 0) of that frame, to bisect a wrong
     // image; with a step, each following frame allows <step> more draws at the end.
@@ -1300,19 +1386,22 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     if (!written) written = 1;
     // Textures first: uploading ends any active rendering pass.
     std::vector<std::pair<uint32_t, Bound>> bound;
+    std::optional<Timed> timed_textures;
+    timed_textures.emplace(g_stats.textures);
     for (const TranslatedShader* sh : {vs, ps})  // vertex shaders fetch textures too (displacement, skinning data)
         for (const auto& s : sh->samplers) {
             const uint32_t binding = s.dimension == 2 ? kSamplerBinding3D + s.fetch_constant : (s.dimension == 3 ? kSamplerBindingCube + s.fetch_constant : s.fetch_constant);
             bool seen = false;
             for (const auto& b : bound) seen = seen || b.first == binding;
             if (!seen) bound.push_back({binding, TextureFor(s.fetch_constant, s.dimension)});
-            if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 1) {
+            if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 1) {
                 xenos::xe_gpu_texture_fetch_t tf;
                 memcpy(&tf, &g_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + s.fetch_constant * 6], sizeof(tf));
                 fprintf(stderr, "[drawtex #%u] fc %u addr %08x fmt %u %ux%u endian %u swz %03x\n", draw_no, s.fetch_constant, (tf.base_address << 12) & 0x1FFFFFFF, unsigned(tf.format),
                         tf.size_2d.width + 1, tf.size_2d.height + 1, unsigned(tf.endianness), tf.swizzle);
             }
         }
+    timed_textures.reset();
     TargetSet targets = CurrentTargets(written);
     EnsureRendering(targets);
 
@@ -1438,15 +1527,20 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         xenos::xe_gpu_vertex_fetch_t vf;
         memcpy(&vf, &g_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + vb.fetch_constant * 2], sizeof(vf));
         if (vf.type != xenos::FetchConstantType::kVertex || !vf.size) continue;
-        VkDeviceSize off;
-        uint8_t* dst = RingAlloc(vf.size * 4ull, 16, &off);
         const uint32_t base = GpuAddr(vf.address * 4);
-        for (uint32_t w = 0; w < vf.size; ++w) {
-            uint32_t raw = __builtin_bswap32(Load32(base + 4 * w));
-            raw = xenos::GpuSwap(raw, vf.endian);
-            memcpy(dst + 4 * w, &raw, 4);
+        const uint64_t range = (uint64_t(vf.address) << 32) | (uint64_t(vf.size) << 2) | uint64_t(vf.endian);
+        VertexUpload& upload = g_vertex_uploads[range];
+        if (upload.generation != g_vertex_generation) {
+            VkDeviceSize at;
+            uint8_t* dst = RingAlloc(vf.size * 4ull, 16, &at);  // may flush the ring, which starts a new generation
+            const Timed timed{g_stats.vertices};
+            g_stats.vertex_bytes += vf.size * 4ull;
+            CopySwapped(dst, Ptr<uint8_t>(base), vf.size, vf.endian);
+            upload = {at, g_vertex_generation};
         }
-        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+        const VkDeviceSize off = upload.offset;
+        const uint8_t* dst = g_frames[g_frame].ring.map + off;  // read only by the trace below
+        if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
             fprintf(stderr, "[vb f150] fc %u addr %08x size %u endian %u:", vb.fetch_constant, vf.address * 4, unsigned(vf.size), unsigned(vf.endian));
             for (uint32_t w = 0; w < std::min<uint32_t>(vf.size, 96); ++w) { float fl; memcpy(&fl, dst + 4 * w, 4); fprintf(stderr, " %g", fl); }
             fprintf(stderr, "\n");
@@ -1565,14 +1659,14 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
             fprintf(stderr, "[polyoffset f%llu] scale %g offset %g -> slope %g constant %g\n", (unsigned long long)g_frame_counter, scale, offset, slope, constant);
         vkCmdSetDepthBias(cmd, constant + tweak_bias_c, 0.0f, slope + tweak_bias_s);
     }
-    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+    if (rect && Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[rbctl f%llu] colorcontrol %08x depthcontrol %08x modecontrol %08x colorinfo0 %08x surface %08x blendctl0 %08x scmode %08x clip %08x\n", (unsigned long long)g_frame_counter,
                 g_regs[XE_GPU_REG_RB_COLORCONTROL], g_regs[XE_GPU_REG_RB_DEPTHCONTROL], g_regs[XE_GPU_REG_RB_MODECONTROL], g_regs[XE_GPU_REG_RB_COLOR_INFO],
                 g_regs[XE_GPU_REG_RB_SURFACE_INFO], g_regs[XE_GPU_REG_RB_BLENDCONTROL0], g_regs[XE_GPU_REG_PA_SU_SC_MODE_CNTL], g_regs[XE_GPU_REG_PA_CL_CLIP_CNTL]);
-    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+    if (rect && Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[vte f%llu] x_ena %u y_ena %u z_ena %u xs %g xo %g ys %g yo %g px %ux%u\n", (unsigned long long)g_frame_counter, unsigned(vte.vport_x_scale_ena), unsigned(vte.vport_y_scale_ena),
                 unsigned(vte.vport_z_scale_ena), xs, xo, ys, yo, targets.px_w, targets.px_h);
-    if (rect && getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+    if (rect && Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
         fprintf(stderr, "[blendconst f%llu] %g %g %g %g\n", (unsigned long long)g_frame_counter, blend_const[0], blend_const[1], blend_const[2], blend_const[3]);
     const auto sr = Reg<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK);
     vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, sr.stencilref);
@@ -1616,7 +1710,10 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     ClearAliasedTargets(rect && ps->samplers.empty() && !depth_only, targets);
 }
 
+void ForgetVertexUploads() { ++g_vertex_generation; }
+
 void Resolve() {
+    const Timed timed{g_stats.resolve};
     if (!Init()) return;
     BeginFrame();
     const auto ctl = Reg<reg::RB_COPY_CONTROL>(XE_GPU_REG_RB_COPY_CONTROL);
@@ -1637,7 +1734,7 @@ void Resolve() {
     int32_t x1 = std::max({fixed(v[0]), fixed(v[2]), fixed(v[4])}), y1 = std::max({fixed(v[1]), fixed(v[3]), fixed(v[5])});
     x0 = (x0 + 127) >> 8; y0 = (y0 + 127) >> 8; x1 = (x1 + 127) >> 8; y1 = (y1 + 127) >> 8;
     const auto mode = Reg<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL);
-    if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+    if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
         const auto wo = Reg<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
         const auto tl = Reg<reg::PA_SC_WINDOW_SCISSOR_TL>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL);
         const auto br = Reg<reg::PA_SC_WINDOW_SCISSOR_BR>(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
@@ -1663,7 +1760,7 @@ void Resolve() {
     const uint32_t width = uint32_t(x1 - x0), height = uint32_t(y1 - y0);
     const uint32_t pitch = std::max<uint32_t>(surf.surface_pitch, 8);
     const bool is_depth = ctl.copy_src_select >= 4;
-    if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
+    if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
         const auto ci = Reg<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[ctl.copy_src_select & 3]);
         fprintf(stderr, "[resolve f%llu] src %u rt base %u pitch %u fmt %u msaa %u rect %d,%d %ux%u dest %08x colorclear %u depthclear %u cmd %u destpitch %u destheight %u destfmt %u\n", (unsigned long long)g_frame_counter,
                 unsigned(ctl.copy_src_select), unsigned(ci.color_base), pitch, unsigned(ci.color_format), unsigned(surf.msaa_samples), x0, y0, width, height,
@@ -1697,10 +1794,10 @@ void Resolve() {
         const auto owner = g_edram_owner.find(key.base);
         if (!src.written || owner == g_edram_owner.end() || owner->second.pitch != key.pitch || owner->second.format != key.format) {
             static std::set<uint32_t> warned;
-            if (warned.insert(dest).second || (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2))
+            if (warned.insert(dest).second || (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2))
                 fprintf(stderr, "[tov] resolve to 0x%08x skipped: nothing was drawn to rt base %u pitch %u msaa %u (written %d)\n", dest, key.base, key.pitch, key.msaa, int(src.written));
         } else {
-        if (getenv("TOV_GPU_TRACE") && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
+        if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2)
             fprintf(stderr, "[tov] resolve to 0x%08x executed from rt base %u pitch %u msaa %u (owner pitch %u msaa %u)\n", dest, key.base, key.pitch, key.msaa, owner->second.pitch, owner->second.msaa);
         Image& dst = [&]() -> Image& {
             auto it = g_resolved.find(dest);
@@ -1820,6 +1917,8 @@ void Resolve() {
 uint64_t FrameCounter() { return g_frame_counter; }
 
 void Swap(uint32_t front_phys, uint32_t, uint32_t) {
+    g_stats.EndFrame();
+    const Timed timed_swap{g_stats.swap};
     if (!Init()) return;
     // Pump window events; closing the window ends the process. F11 toggles fullscreen.
     bool resized = false;

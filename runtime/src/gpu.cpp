@@ -68,9 +68,10 @@ void WriteRegister(uint32_t index, uint32_t value) {
     g_regs[index] = value;
     if (index >= XE_GPU_REG_SCRATCH_REG0 && index <= XE_GPU_REG_SCRATCH_REG7) {
         const uint32_t reg = index - XE_GPU_REG_SCRATCH_REG0;
-        if ((1u << reg) & g_regs[XE_GPU_REG_SCRATCH_UMSK]) Store32(GpuAddr(g_regs[XE_GPU_REG_SCRATCH_ADDR]) + reg * 4, value);
+        if ((1u << reg) & g_regs[XE_GPU_REG_SCRATCH_UMSK]) renderer::ForgetVertexUploads(), Store32(GpuAddr(g_regs[XE_GPU_REG_SCRATCH_ADDR]) + reg * 4, value);
     } else if (index == XE_GPU_REG_COHER_STATUS_HOST) {
         g_regs[index] |= 0x80000000u;
+        renderer::ForgetVertexUploads();  // the title asks for a cache flush: vertex memory changed
     }
 }
 
@@ -79,6 +80,7 @@ void GpuStore(uint32_t address_with_endian, uint32_t value) {
     const auto endian = static_cast<xenos::Endian>(address_with_endian & 3);
     if (((address_with_endian & 0x1FFFFFFC) >> 6) == (0x0d022000u >> 6))
         Log("GpuStore 0x%08x endian %u value 0x%08x\n", address_with_endian, unsigned(endian), value);
+    renderer::ForgetVertexUploads();
     Store32(GpuAddr(address_with_endian & ~3u), Swap32(xenos::GpuSwap(value, endian)));
 }
 uint32_t GpuLoad(uint32_t address_with_endian) {
@@ -183,6 +185,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         case xenos::PM4_WAIT_REG_MEM: {
             const uint32_t info = s.Read(), addr = s.Read(), ref = s.Read(), mask = s.Read(), wait = s.Read();
             const bool memory = (info & 0x10) != 0;
+            renderer::ForgetVertexUploads();
             g_cp_state = 2;
             for (uint32_t spins = 0;; ++spins) {
                 uint32_t value;
@@ -344,6 +347,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
         case xenos::PM4_SET_BIN_SELECT: { const uint64_t hi = s.Read(); g_bin_select = (hi << 32) | s.Read(); } break;
         case xenos::PM4_INTERRUPT: {
             const uint32_t mask = s.Read();
+            renderer::ForgetVertexUploads();
             Log("INTERRUPT mask 0x%x fn 0x%08x scratch regs 578=%x 57c=%x 57d=%x umsk=%x addr=%x\n", mask, g_interrupt_fn, g_regs[0x578], g_regs[0x57C], g_regs[0x57D], g_regs[XE_GPU_REG_SCRATCH_UMSK], g_regs[XE_GPU_REG_SCRATCH_ADDR]);
             for (int n = 0; n < 6; ++n)
                 if ((mask & (1u << n)) && g_interrupt_fn) {
@@ -413,7 +417,7 @@ void Run() {
             static const bool pktlog = getenv("TOV_GPU_PKTLOG") != nullptr;
             static uint32_t last_logged = ~0u;
             if (pktlog && last_logged != wptr) { last_logged = wptr; Log("CP idle at wptr %u\n", wptr); }
-            if (g_writeback) Store32(g_writeback, g_rptr);
+            if (g_writeback) renderer::ForgetVertexUploads(), Store32(g_writeback, g_rptr);
             static uint64_t idle = 0;
             if (++idle % 20000 == 0) Log("CP idle: rptr=wptr=%u of %u dwords, writeback 0x%08x -> %u\n", g_rptr, g_ring_dwords, g_writeback, g_writeback ? Load32(g_writeback) : 0);
             std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -428,7 +432,7 @@ void Run() {
         ExecuteStream(s);
         g_rptr = wptr;
         g_cp_state = 0;
-        if (g_writeback) Store32(g_writeback, g_rptr);
+        if (g_writeback) renderer::ForgetVertexUploads(), Store32(g_writeback, g_rptr);
     }
 }
 
