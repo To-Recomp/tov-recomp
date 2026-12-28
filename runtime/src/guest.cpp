@@ -1,12 +1,16 @@
 // Guest memory, image loading and guest-call plumbing. GPL v3, see ../../LICENSE.
+#include <vector>
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include "guest.h"
+#include "host.h"
 
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
-#include <sys/mman.h>
 #include <unistd.h>
 
 namespace tov {
@@ -15,7 +19,6 @@ uint8_t* g_base = nullptr;
 bool g_log = false;
 
 namespace {
-constexpr uint64_t kSpace = 0x100000000ull;
 constexpr uint32_t kPage = 0x1000;
 std::mutex g_alloc_mutex;
 uint32_t g_stack_next = 0x70000000;     // 0x70000000..0x7FFFFFFF: guest stacks and thread blocks
@@ -30,7 +33,7 @@ uint32_t Bump(uint32_t& cursor, uint32_t limit, uint32_t size, uint32_t align) {
         return 0;
     }
     cursor = end;
-    return start;  // pages are untouched mmap memory: zero filled
+    return start;  // pages are untouched memory: zero filled
 }
 }  // namespace
 
@@ -43,13 +46,8 @@ void Log(const char* fmt, ...) {
 }
 
 bool MapGuestMemory() {
-    void* p = mmap(nullptr, kSpace, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) {
-        perror("mmap of the 4 GiB guest space");
-        return false;
-    }
-    g_base = static_cast<uint8_t*>(p);
-    return true;
+    g_base = host::MapGuestSpace();
+    return g_base != nullptr;
 }
 
 // Virtual heap 0x10000000..0x6FFFFFFF: first-fit over an address-ordered free map, coalesced on free.
@@ -84,7 +82,7 @@ bool FreeVirtual(uint32_t addr, uint32_t size) {
     const uint32_t len = a->second;
     (void)size;
     g_allocs.erase(a);
-    madvise(g_base + addr, len, MADV_DONTNEED);  // anonymous private pages read as zero afterwards
+    host::DiscardPages(g_base + addr, len);
     auto& free = FreeMap();
     uint32_t start = addr, end = addr + len;
     auto next = free.lower_bound(start);
@@ -112,13 +110,69 @@ bool LoadImage(const uint8_t* pe, size_t size) {
     return true;
 }
 
-uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4) {
-    constexpr uint32_t kStackSize = 0x100000;
-    thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
-    if (!t_stack) t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
-    const uint32_t stack = t_stack;
-    const uint32_t pcr = stack + kStackSize;  // thread block above the stack: r13 points here
-    Store32(pcr + 0x100, stack);              // convention used by the CRT startup: stack base at PCR+0x100 (to be verified)
+// KTHREAD+0x58 is a per-thread millisecond tick the guest spin-waits compare against their timeouts (the command-ring
+// space wait flushes the ring after 5000 of them). The kernel advances it for every thread; one host thread does it here.
+namespace {
+std::mutex g_kthread_mutex;
+std::vector<uint32_t> g_kthreads;
+
+void RegisterKThread(uint32_t kthread) {
+    static const bool started = [] {
+        std::thread([] {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+                std::lock_guard<std::mutex> lock(g_kthread_mutex);
+                for (uint32_t k : g_kthreads) Store32(k + 0x58, ms);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+    std::lock_guard<std::mutex> lock(g_kthread_mutex);
+    g_kthreads.push_back(kthread);
+}
+}  // namespace
+
+namespace {
+constexpr uint32_t kStackSize = 0x100000;
+thread_local uint32_t t_stack = 0;  // one stack and thread block per host thread, reused by every call it makes
+thread_local uint32_t t_pcr = 0;
+
+// Creates the calling host thread's stack and thread block (PCR) on first use.
+void EnsureThreadBlock() {
+    if (t_pcr) return;
+    t_stack = Bump(g_stack_next, 0x80000000u, kStackSize + 0x10000, 0x10000);
+    const uint32_t pcr = t_stack + kStackSize;  // thread block above the stack: r13 points here
+    t_pcr = pcr;
+    // PCR+0x100 is the current KTHREAD; the guest reads the thread id at KTHREAD+0x14C (sub_82379DF0) to tell its threads apart.
+    static std::atomic<uint32_t> next_thread_id{1};
+    const uint32_t kthread = pcr + 0x1000;
+    Store32(pcr + 0x100, kthread);
+    Store32(kthread + 0x14C, next_thread_id++);
+    RegisterKThread(kthread);
+    Store32(pcr + 0x70, t_stack + kStackSize);  // stack base
+    Store32(pcr + 0x74, t_stack);               // stack limit
+}
+}  // namespace
+
+uint8_t* ThreadCpuByte() {
+    EnsureThreadBlock();
+    return Ptr<uint8_t>(t_pcr) + 268;  // processor number the thread runs on (PCR+0x10C)
+}
+void SetCurrentCpu(uint32_t cpu) { *ThreadCpuByte() = uint8_t(cpu); }
+
+uint32_t RunInterrupt(PPCFunc* fn, uint32_t source, uint32_t user_data, uint32_t cpu) {
+    static std::mutex per_cpu[8];
+    std::lock_guard<std::mutex> lock(per_cpu[cpu & 7]);
+    return CallGuest(fn, source, user_data, cpu);
+}
+
+uint32_t CallGuest(PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t cpu) {
+    EnsureThreadBlock();
+    const uint32_t stack = t_stack, pcr = t_pcr;
+    if (cpu != kKeepCpu) Ptr<uint8_t>(pcr)[268] = uint8_t(cpu);
     PPCContext ctx{};
     ctx.r1.u64 = stack + kStackSize - 0x100;
     ctx.r13.u64 = pcr;

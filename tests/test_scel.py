@@ -45,3 +45,60 @@ def test_read_checks_size_and_bounds(tmp_path, capsys):
     short = tmp_path / "short.dat"
     short.write_bytes(build([(0, 1, 1)])[:-4])
     assert scel.main(["s", str(short)]) == 1 and "header says" in capsys.readouterr().err
+
+
+def payload(stream: bytes, usize: int) -> bytes:
+    return b"\x01" + struct.pack("<II", len(stream), usize) + stream
+
+
+def test_unpack_literals_and_window_references():
+    # flags 0b00010111: literals T S S, a reference to the zero-filled window (0xFEA, length 4), then literal 0x20,
+    # then a reference back to the "TSS" just written (offset 0xFEE, length 3)
+    stream = bytes([0x17]) + b"TSS" + bytes([0xEA, 0xF1]) + b"\x20" + bytes([0xEE, 0xF0])
+    assert scel.unpack(payload(stream, 11)) == b"TSS\0\0\0\0\x20TSS"
+
+
+def test_unpack_rejects_truncated_and_mismatched_payloads():
+    with pytest.raises(ValueError, match="header says 8"):
+        scel.unpack(payload(bytes([0xFF]) + b"ab", 8))
+    with pytest.raises(ValueError, match="inside a reference"):
+        scel.unpack(payload(bytes([0x00, 0x11]), 3))
+    with pytest.raises(ValueError, match="does not match"):
+        scel.unpack(b"\x01" + struct.pack("<II", 5, 1) + b"\xff\x41")
+    with pytest.raises(ValueError, match="kind 2"):
+        scel.unpack(b"\x02" + b"\0" * 8)
+
+
+def block(kind: int, stream: bytes, usize: int) -> bytes:
+    return bytes([kind]) + struct.pack("<II", len(stream), usize) + stream
+
+
+def test_decompress_stored_block_and_xmem_container():
+    assert scel.decompress(block(0, b"abc", 3)) == b"abc"
+    with pytest.raises(ValueError, match="header says"):
+        scel.decompress(block(0, b"abc", 4))
+    with pytest.raises(ValueError, match="XMemCompress"):
+        scel.decompress(bytes.fromhex("0ff512ee") + b"\0" * 8)
+
+
+def test_window_is_prefilled_like_the_executable():
+    # a reference into the prefilled ring: offset 8 is the (1, 0, 1, 0, ...) group, length 4
+    assert scel.decompress(block(1, bytes([0x00, 0x08, 0x01]), 4)) == bytes([1, 0, 1, 0])
+    # offset 0x800 + 7 * 3 + 1: second byte of the third (i, 255, ...) group = 255
+    start = 0x800 + 7 * 3 + 1
+    ref = bytes([start & 0xFF, ((start >> 4) & 0xF0) | 0x00])
+    assert scel.decompress(block(1, bytes([0x00]) + ref, 3)) == bytes([255, 3, 255])
+
+
+def test_kind_3_run_length_escape():
+    # kind 3: a reference whose length nibble is 0xF is a run. v = 4 (< 256): fill byte is the next input byte, run = v + 19
+    assert scel.decompress(block(3, bytes([0x00, 0x04, 0x0F, 0x7A]), 23)) == b"z" * 23
+    # v = 0x305 (>= 256): fill byte is b0 = 0x05, run = 3 + 3 = 6
+    assert scel.decompress(block(3, bytes([0x00, 0x05, 0x3F]), 6)) == b"\x05" * 6
+    # the same bytes are an ordinary 17-byte match in kind 1 (ring offset 0x004 + 17 + ...): not a run
+    assert len(scel.decompress(block(1, bytes([0x00, 0x04, 0x0F]), 18))) == 18
+
+
+def test_match_may_overlap_its_own_output():
+    # literal "A" (written at ring position 0xFEE), then a 5-byte match from 0xFEE: every copied byte is read after it was written
+    assert scel.decompress(block(1, bytes([0x01, 0x41, 0xEE, 0xF2]), 6)) == b"A" * 6

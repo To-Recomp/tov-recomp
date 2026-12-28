@@ -14,6 +14,7 @@ the work-dir config; copy them back to config/<release>.toml to keep them.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import input_check  # noqa: E402
 import xenon_bounds  # noqa: E402
+import xenon_switches  # noqa: E402
 
 MAX_PASSES = 8
 
@@ -35,6 +37,30 @@ def run(cmd: list, log: Path | None = None) -> int:
     finally:
         if out:
             out.close()
+
+
+DIVISION = re.compile(r"(ctx\.r\d+\.([su](?:32|64))) = (ctx\.r\d+\.\2) / (ctx\.r\d+\.\2);")
+
+
+TIMEBASE = re.compile(r"__rdtsc\(\)")
+# A jump table indexes with the low 32 bits of the register (cmplwi, rlwinm); the upper half can hold the carry of an addi.
+SWITCH = re.compile(r"switch \((ctx\.r\d+)\.u64\) \{")
+
+
+def guard_divisions(ppc: Path) -> int:
+    """Route every generated integer division through tov::Div (PowerPC never traps on x/0) and mftb through tov::TimeBase (50 MHz); both in runtime/src/indirect.h."""
+    total = 0
+    for src in ppc.glob("ppc_recomp.*.cpp"):
+        text = src.read_text()
+        text, n = DIVISION.subn(r"\1 = tov::Div(\3, \4);", text)
+        text, m = TIMEBASE.subn("tov::TimeBase()", text)
+        n += m
+        text, m = SWITCH.subn(r"switch (\1.u32) {", text)
+        n += m
+        if n:
+            src.write_text(text)
+            total += n
+    return total
 
 
 def summarise(log: str) -> dict[str, int]:
@@ -67,6 +93,7 @@ def main(argv: list[str]) -> int:
     if run([analyse, work / "default.pe", work / "default.xex", work / "switch_tables.toml"]) != 0:
         print("XenonAnalyse failed", file=sys.stderr)
         return 1
+    xenon_switches.main(["xenon_switches", str(work / "default.pe"), str(work / "switch_tables.toml")])
     log = work / "recompiler.log"
     for n in range(1, MAX_PASSES + 1):
         shutil.rmtree(work / "ppc", ignore_errors=True)
@@ -86,6 +113,7 @@ def main(argv: list[str]) -> int:
         (work / config.name).write_text(xenon_bounds.merge((work / config.name).read_text(), bounds))
     else:
         return 1
+    print(f"guarded {guard_divisions(work / 'ppc')} integer division(s)")
     unrec = summarise(text)
     print(f"generated {len(list((work / 'ppc').glob('ppc_recomp.*.cpp')))} source files in {work / 'ppc'}")
     print("unrecognised instructions:", unrec or "none")

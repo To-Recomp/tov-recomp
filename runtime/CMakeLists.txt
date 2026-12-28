@@ -15,10 +15,73 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
-target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR})
-target_compile_options(tov PRIVATE -march=x86-64-v3 -fno-strict-aliasing -w)
+add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/menu.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
+target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
+# The GPU emulation is on the frame's critical path: optimized even when the generated code is built at -O1.
+set_source_files_properties(src/renderer.cpp src/gpu.cpp src/gpu_texture.cpp PROPERTIES COMPILE_OPTIONS -O3)
+target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
+# Zig's clang spells the CPU level x86_64_v3.
+target_compile_options(tov PRIVATE $<IF:$<BOOL:${WIN32}>,-mcpu=x86_64_v3,-march=x86-64-v3> -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).
 target_compile_definitions(tov PRIVATE "PPC_CALL_INDIRECT_FUNC(x)=tov::CallIndirect(ctx,base,x)")
 target_compile_options(tov PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/indirect.h)
-target_link_libraries(tov PRIVATE pthread)
+# Optional guest function tracing, see src/trace.cpp: -DTOV_TRACE_FILE=/path/to/list.inc
+set(TOV_TRACE_FILE "" CACHE FILEPATH "list of TOV_TRACE(<hex address>); lines for function tracing")
+if(TOV_TRACE_FILE)
+    target_compile_definitions(tov PRIVATE "TOV_TRACE_FILE=\"${TOV_TRACE_FILE}\"")
+endif()
+find_package(Vulkan REQUIRED)
+if(WIN32)
+    target_compile_definitions(tov PRIVATE _FILE_OFFSET_BITS=64)  # off_t, stat: disc files past 2 GiB
+    # Cross-built by tools/build_windows.sh: TOV_SDL3 is a mingw SDL3 prefix (include/SDL3, lib/libSDL3.dll.a, bin/SDL3.dll).
+    set(TOV_SDL3 "" CACHE PATH "mingw SDL3 prefix")
+    target_include_directories(tov PRIVATE ${TOV_SDL3}/include)
+    target_link_libraries(tov PRIVATE Vulkan::Vulkan ${TOV_SDL3}/lib/libSDL3.dll.a winmm)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+    target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
+endif()
+
+# Shader compilation needs glslang's libraries (the Xenos shaders are translated to GLSL and compiled in the process): build them with
+# tools/build_glslang.sh and pass the prefix as TOV_GLSLANG.
+set(TOV_GLSLANG "" CACHE PATH "prefix of a static glslang (tools/build_glslang.sh)")
+if(NOT TOV_GLSLANG)
+    message(FATAL_ERROR "set TOV_GLSLANG to the prefix built by tools/build_glslang.sh")
+endif()
+find_package(glslang CONFIG REQUIRED PATHS ${TOV_GLSLANG} NO_DEFAULT_PATH)
+target_link_libraries(tov PRIVATE glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits)
+
+# XMA decoding needs libavcodec's xma2 decoder, which distribution packages leave out: build a minimal static ffmpeg with
+# tools/build_ffmpeg.sh and pass its prefix as TOV_FFMPEG. Without it the game runs silent.
+set(TOV_FFMPEG "" CACHE PATH "prefix of a static ffmpeg with the xma2 decoder (tools/build_ffmpeg.sh)")
+if(TOV_FFMPEG)
+    target_include_directories(tov PRIVATE ${TOV_FFMPEG}/include)
+    target_link_libraries(tov PRIVATE ${TOV_FFMPEG}/lib/libavcodec.a ${TOV_FFMPEG}/lib/libavutil.a $<IF:$<BOOL:${WIN32}>,bcrypt,m>)
+    target_compile_definitions(tov PRIVATE TOV_HAVE_FFMPEG)
+endif()
+
+# The in-game settings menu: a checkout of To-Recomp/overlay (next to this repository by default). Without it the game
+# runs with the default settings.
+set(TOV_OVERLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../overlay CACHE PATH "checkout of To-Recomp/overlay")
+if(EXISTS ${TOV_OVERLAY_DIR}/src/ui/backend_vulkan.cpp)
+    # The overlay links this program's SDL3.
+    add_library(torecomp_sdl3 INTERFACE)
+    if(WIN32)
+        target_include_directories(torecomp_sdl3 INTERFACE ${TOV_SDL3}/include)
+        target_link_libraries(torecomp_sdl3 INTERFACE ${TOV_SDL3}/lib/libSDL3.dll.a)
+        target_link_libraries(tov PRIVATE imm32)
+    else()
+        target_link_libraries(torecomp_sdl3 INTERFACE PkgConfig::SDL3)
+    endif()
+    set(TOREC_OVERLAY_OPENGL OFF CACHE BOOL "" FORCE)
+    set(TOREC_OVERLAY_VULKAN ON CACHE BOOL "" FORCE)
+    set(TOREC_OVERLAY_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${TOV_OVERLAY_DIR} overlay EXCLUDE_FROM_ALL)
+    target_link_libraries(tov PRIVATE torecomp::overlay)
+    target_compile_definitions(tov PRIVATE TOV_HAVE_OVERLAY)
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../packaging/recomplauncher.json ${CMAKE_CURRENT_BINARY_DIR}/recomplauncher.json COPYONLY)
+else()
+    message(WARNING "no To-Recomp/overlay in ${TOV_OVERLAY_DIR}: the game is built without its in-game menu")
+endif()

@@ -1,8 +1,14 @@
 // Strings, formatting, physical memory, pools, IRQL and XAM stubs of the Xbox 360 kernel. GPL v3, see ../../LICENSE.
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <unistd.h>
+#include "host.h"
 
 #include "format.h"
 #include "guest.h"
@@ -89,20 +95,51 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx) {
 PPC_FUNC(__imp__MmFreePhysicalMemory) {}
 PPC_FUNC(__imp__MmGetPhysicalAddress) { Ret(ctx, ctx.r3.u32 & 0x1FFFFFFF); }
 PPC_FUNC(__imp__MmQueryAddressProtect) { Ret(ctx, 4); }  // PAGE_READWRITE
-// MmQueryStatistics(MM_STATISTICS*): length, then page counts; a console with 512 MiB.
+// MmQueryStatistics(MM_STATISTICS*): length, then page counts of a 512 MiB console (4 KiB pages). The title sees 256 MiB
+// available; the game compares that figure with the size of whole-file reads before allocating their buffer.
 PPC_FUNC(__imp__MmQueryStatistics) {
     const uint32_t p = ctx.r3.u32;
-    constexpr uint32_t total = 0x20000;  // 512 MiB in 4 KiB pages
-    Store32(p + 4, total);        // total physical pages
-    Store32(p + 8, total - 0x4000);  // available pages
+    Store32(p + 4, 0x20000);   // total physical pages
+    Store32(p + 8, 0x2000);    // kernel pages
+    Store32(p + 12, 0x10000);  // title available pages
+    Store32(p + 16, 0x1E000);  // title total pages
+    Store32(p + 20, 0xE000);   // title pages in use
     Ret(ctx, 0);
 }
 
-// ---- IRQL, spin locks and critical regions are meaningless on the host
-PPC_FUNC(__imp__KfAcquireSpinLock) { Ret(ctx, 0); }
-PPC_FUNC(__imp__KfReleaseSpinLock) {}
-PPC_FUNC(__imp__KeAcquireSpinLockAtRaisedIrql) { Ret(ctx, 0); }
-PPC_FUNC(__imp__KeReleaseSpinLockFromRaisedIrql) {}
+// ---- IRQL and critical regions are meaningless on the host; spin locks are not: the title protects state shared with its interrupt
+// handlers (the graphics interrupt runs on the command processor and vertical blank threads) with them, so a lock is a real one,
+// keyed by the guest address of the KSPIN_LOCK. Acquiring spins; the owner is kept to report a lock that never frees.
+namespace {
+std::mutex g_spin_map_mutex;
+std::atomic<uint32_t>& SpinOwner(uint32_t guest) {
+    static std::map<uint32_t, std::unique_ptr<std::atomic<uint32_t>>> locks;
+    std::lock_guard<std::mutex> lock(g_spin_map_mutex);
+    auto& slot = locks[guest];
+    if (!slot) slot = std::make_unique<std::atomic<uint32_t>>(0);
+    return *slot;
+}
+void SpinAcquire(uint32_t guest, uint64_t lr) {
+    std::atomic<uint32_t>& owner = SpinOwner(guest);
+    const uint32_t me = uint32_t(tov::host::ThreadId());
+    uint32_t expected = 0;
+    const auto start = std::chrono::steady_clock::now();
+    bool reported = false;
+    for (uint32_t spins = 0; !owner.compare_exchange_weak(expected, me, std::memory_order_acquire); ++spins, expected = 0) {
+        if (spins < 64) continue;
+        std::this_thread::yield();
+        if (!reported && (spins & 0xFFF) == 0 && std::chrono::steady_clock::now() - start > std::chrono::seconds(3)) {
+            reported = true;
+            fprintf(stderr, "[tov] spin lock 0x%08x held for 3 s by tid %u: waiter tid %u lr 0x%llx\n", guest, owner.load(), me, (unsigned long long)lr);
+        }
+    }
+}
+void SpinRelease(uint32_t guest) { SpinOwner(guest).store(0, std::memory_order_release); }
+}  // namespace
+PPC_FUNC(__imp__KfAcquireSpinLock) { SpinAcquire(ctx.r3.u32, ctx.lr); Ret(ctx, 0); }
+PPC_FUNC(__imp__KfReleaseSpinLock) { SpinRelease(ctx.r3.u32); }
+PPC_FUNC(__imp__KeAcquireSpinLockAtRaisedIrql) { SpinAcquire(ctx.r3.u32, ctx.lr); Ret(ctx, 0); }
+PPC_FUNC(__imp__KeReleaseSpinLockFromRaisedIrql) { SpinRelease(ctx.r3.u32); }
 PPC_FUNC(__imp__KeRaiseIrqlToDpcLevel) { Ret(ctx, 0); }
 PPC_FUNC(__imp__KfLowerIrql) {}
 PPC_FUNC(__imp__KeEnterCriticalRegion) {}
@@ -121,10 +158,6 @@ PPC_FUNC(__imp__XamGetSystemVersion) { Ret(ctx, 0); }
 PPC_FUNC(__imp__NetDll_WSAStartup) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XamNotifyCreateListener) { Ret(ctx, 0x7000); }
 PPC_FUNC(__imp__XNotifyGetNext) { Ret(ctx, 0); }
-PPC_FUNC(__imp__XamUserGetSigninState) { Ret(ctx, 0); }  // not signed in
-PPC_FUNC(__imp__XamInputGetState) { Ret(ctx, 0x48F); }   // ERROR_DEVICE_NOT_CONNECTED
-PPC_FUNC(__imp__XamInputGetCapabilities) { Ret(ctx, 0x48F); }
-PPC_FUNC(__imp__XamInputSetState) { Ret(ctx, 0x48F); }
 PPC_FUNC(__imp__XamTaskShouldExit) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetModuleHandle) { Ret(ctx, 0); }
 PPC_FUNC(__imp__XexGetProcedureAddress) { Ret(ctx, 1); }  // STATUS: not found
