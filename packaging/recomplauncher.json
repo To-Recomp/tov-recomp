@@ -1,0 +1,654 @@
+{
+  "format": 1,
+  "repo": "To-Recomp/tov-recomp",
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": "{data}/settings.toml"
+    },
+    {
+      "id": "input",
+      "format": "toml",
+      "file": "{data}/input.toml"
+    }
+  ],
+  "settings": [
+    {
+      "id": "aspect",
+      "label": "Picture shape",
+      "help": "The game is 16:9.",
+      "tab": "Display",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Original 16:9",
+          "set": {
+            "video/aspect": "\"fit\""
+          }
+        },
+        {
+          "label": "Fill the window",
+          "set": {
+            "video/aspect": "\"stretch\""
+          }
+        }
+      ],
+      "defaults": {
+        "video/aspect": "\"fit\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Forme de l'image",
+          "help": "Le jeu est en 16:9.",
+          "group": "Affichage",
+          "choices": [
+            "Original 16:9",
+            "Remplir la fenêtre"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "help": "Fills the whole screen; off keeps a window. The in-game menu (F1, Video) changes the same setting.",
+      "tab": "Display",
+      "group": "Display",
+      "control": "toggle",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/fullscreen": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/fullscreen": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video/fullscreen": "false"
+      },
+      "l10n": {
+        "fr": {
+          "label": "Plein écran",
+          "help": "Remplit tout l'écran ; désactivé, le jeu reste dans une fenêtre. Le menu du jeu (F1, Vidéo) change le même réglage.",
+          "group": "Affichage",
+          "choices": [
+            "Désactivé",
+            "Activé"
+          ]
+        }
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "Waits for the screen's refresh: no tearing, a little more delay.",
+      "tab": "Display",
+      "group": "Display",
+      "control": "toggle",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/vsync": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/vsync": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video/vsync": "true"
+      },
+      "l10n": {
+        "fr": {
+          "label": "Vsync",
+          "help": "Attend le rafraîchissement de l'écran : pas de déchirure, un peu plus de latence.",
+          "group": "Affichage",
+          "choices": [
+            "Désactivée",
+            "Activée"
+          ]
+        }
+      }
+    },
+    {
+      "id": "stats",
+      "label": "Statistics",
+      "help": "Draws the frame rate over the game; the detailed view adds the frame time and the worst frames.",
+      "tab": "Display",
+      "group": "Overlay",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/stats": "\"off\""
+          }
+        },
+        {
+          "label": "Frame rate",
+          "set": {
+            "video/stats": "\"fps\""
+          }
+        },
+        {
+          "label": "Detailed",
+          "set": {
+            "video/stats": "\"detailed\""
+          }
+        }
+      ],
+      "defaults": {
+        "video/stats": "\"off\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Statistiques",
+          "help": "Affiche la cadence d'images sur le jeu ; la vue détaillée ajoute le temps d'image et les pires images.",
+          "group": "Overlay",
+          "choices": [
+            "Désactivées",
+            "Cadence",
+            "Détaillées"
+          ]
+        }
+      }
+    },
+    {
+      "id": "overlay_scale",
+      "label": "Overlay size",
+      "help": "Scales this menu and the statistics. 100% follows the height of the window.",
+      "tab": "Display",
+      "group": "Overlay",
+      "slider": {
+        "key": "overlay/scale",
+        "min": 0.75,
+        "max": 1.5,
+        "step": 0.05,
+        "format": "%.2f",
+        "percent": true
+      },
+      "defaults": {
+        "overlay/scale": "1.0"
+      },
+      "l10n": {
+        "fr": {
+          "label": "Taille de l'overlay",
+          "help": "Agrandit ou réduit ce menu et les statistiques. 100 % suit la hauteur de la fenêtre.",
+          "group": "Overlay"
+        }
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Master volume",
+      "help": "How loud the game is.",
+      "tab": "Audio",
+      "group": "Volume and output",
+      "slider": {
+        "key": "audio/volume",
+        "min": 0,
+        "max": 1,
+        "step": 0.05,
+        "format": "%.2f",
+        "percent": true
+      },
+      "defaults": {
+        "audio/volume": "1.0"
+      },
+      "l10n": {
+        "fr": {
+          "label": "Volume général",
+          "help": "Le niveau sonore du jeu.",
+          "group": "Volume et sortie"
+        }
+      }
+    },
+    {
+      "id": "device",
+      "label": "Output device",
+      "help": "Where the sound plays. Refreshed every 2 seconds; changes take effect at once.",
+      "tab": "Audio",
+      "group": "Volume and output",
+      "text": {
+        "key": "audio/device"
+      },
+      "dynamic": {
+        "list": "audio.devices",
+        "key": "audio/device",
+        "empty_label": "System default"
+      },
+      "defaults": {
+        "audio/device": "\"\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Périphérique de sortie",
+          "help": "Où le son est joué. Actualisé toutes les 2 secondes ; le changement est immédiat.",
+          "group": "Volume et sortie",
+          "empty_label": "Par défaut du système"
+        }
+      }
+    },
+    {
+      "id": "glyphs",
+      "label": "Controller family",
+      "help": "Button names and pictures.",
+      "tab": "Controls",
+      "group": "Controller",
+      "in": "input",
+      "choices": [
+        {
+          "label": "GameCube",
+          "set": {
+            "glyphs": "\"GameCube\""
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "glyphs": "\"Xbox\""
+          }
+        },
+        {
+          "label": "Nintendo",
+          "set": {
+            "glyphs": "\"Nintendo\""
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "glyphs": "\"PlayStation\""
+          }
+        }
+      ],
+      "defaults": {
+        "glyphs": "\"Xbox\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Famille de manette",
+          "help": "Noms des boutons et dessin.",
+          "group": "Manette"
+        }
+      }
+    },
+    {
+      "id": "stick_deadzone",
+      "label": "Stick dead zone",
+      "help": "Added to the game's own dead zone.",
+      "tab": "Controls",
+      "group": "Controller",
+      "advanced": true,
+      "in": "input",
+      "slider": {
+        "key": "stick_deadzone",
+        "min": 0,
+        "max": 0.5,
+        "step": 0.01,
+        "format": "%.2f",
+        "percent": true
+      },
+      "defaults": {
+        "stick_deadzone": "0.0"
+      },
+      "l10n": {
+        "fr": {
+          "label": "Zone morte des sticks",
+          "help": "S'ajoute à la zone morte du jeu.",
+          "group": "Manette"
+        }
+      }
+    },
+    {
+      "id": "overlay_language",
+      "label": "Overlay language",
+      "help": "Independent of the game's language. Applies at once.",
+      "tab": "Controls",
+      "page": "language",
+      "group": "Overlay language",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "overlay/language": "\"en\""
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "overlay/language": "\"fr\""
+          }
+        }
+      ],
+      "defaults": {
+        "overlay/language": "\"en\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Langue de l'overlay",
+          "help": "Indépendante de la langue du jeu. S'applique tout de suite.",
+          "group": "Langue de l'overlay"
+        }
+      }
+    },
+    {
+      "id": "keyboard",
+      "label": "Keyboard",
+      "help": "Up to two keys per control, named by their place on a US keyboard. F1 and F11 are reserved.",
+      "tab": "Controls",
+      "group": "Game controls",
+      "icon": "keyboard",
+      "in": "input",
+      "bindings": {
+        "separator": "|",
+        "max": 2,
+        "actions": [
+          {
+            "label": "A",
+            "key": "keyboard/a"
+          },
+          {
+            "label": "B",
+            "key": "keyboard/b"
+          },
+          {
+            "label": "X",
+            "key": "keyboard/x"
+          },
+          {
+            "label": "Y",
+            "key": "keyboard/y"
+          },
+          {
+            "label": "LB",
+            "key": "keyboard/lb"
+          },
+          {
+            "label": "RB",
+            "key": "keyboard/rb"
+          },
+          {
+            "label": "LT",
+            "key": "keyboard/lt"
+          },
+          {
+            "label": "RT",
+            "key": "keyboard/rt"
+          },
+          {
+            "label": "Start",
+            "key": "keyboard/start"
+          },
+          {
+            "label": "Back",
+            "key": "keyboard/back"
+          },
+          {
+            "label": "L3",
+            "key": "keyboard/l3"
+          },
+          {
+            "label": "R3",
+            "key": "keyboard/r3"
+          },
+          {
+            "label": "D-pad up",
+            "key": "keyboard/dpad_up"
+          },
+          {
+            "label": "D-pad down",
+            "key": "keyboard/dpad_down"
+          },
+          {
+            "label": "D-pad left",
+            "key": "keyboard/dpad_left"
+          },
+          {
+            "label": "D-pad right",
+            "key": "keyboard/dpad_right"
+          },
+          {
+            "label": "Stick up",
+            "key": "keyboard/stick_up"
+          },
+          {
+            "label": "Stick down",
+            "key": "keyboard/stick_down"
+          },
+          {
+            "label": "Stick left",
+            "key": "keyboard/stick_left"
+          },
+          {
+            "label": "Stick right",
+            "key": "keyboard/stick_right"
+          },
+          {
+            "label": "Right stick up",
+            "key": "keyboard/rstick_up"
+          },
+          {
+            "label": "Right stick down",
+            "key": "keyboard/rstick_down"
+          },
+          {
+            "label": "Right stick left",
+            "key": "keyboard/rstick_left"
+          },
+          {
+            "label": "Right stick right",
+            "key": "keyboard/rstick_right"
+          }
+        ]
+      },
+      "defaults": {
+        "keyboard/a": "\"J|Space\"",
+        "keyboard/b": "\"K|Backspace\"",
+        "keyboard/x": "\"U\"",
+        "keyboard/y": "\"I\"",
+        "keyboard/lb": "\"Q\"",
+        "keyboard/rb": "\"E\"",
+        "keyboard/lt": "\"R\"",
+        "keyboard/rt": "\"F\"",
+        "keyboard/start": "\"Return|Keypad Enter\"",
+        "keyboard/back": "\"Tab\"",
+        "keyboard/l3": "\"\"",
+        "keyboard/r3": "\"\"",
+        "keyboard/dpad_up": "\"Up\"",
+        "keyboard/dpad_down": "\"Down\"",
+        "keyboard/dpad_left": "\"Left\"",
+        "keyboard/dpad_right": "\"Right\"",
+        "keyboard/stick_up": "\"W\"",
+        "keyboard/stick_down": "\"S\"",
+        "keyboard/stick_left": "\"A\"",
+        "keyboard/stick_right": "\"D\"",
+        "keyboard/rstick_up": "\"\"",
+        "keyboard/rstick_down": "\"\"",
+        "keyboard/rstick_left": "\"\"",
+        "keyboard/rstick_right": "\"\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Clavier",
+          "help": "Jusqu'à deux touches par commande, nommées d'après leur place sur un clavier US. F1 et F11 sont réservées.",
+          "group": "Commandes du jeu",
+          "actions": [
+            "A",
+            "B",
+            "X",
+            "Y",
+            "LB",
+            "RB",
+            "LT",
+            "RT",
+            "Start",
+            "Back",
+            "L3",
+            "R3",
+            "Croix haut",
+            "Croix bas",
+            "Croix gauche",
+            "Croix droite",
+            "Stick haut",
+            "Stick bas",
+            "Stick gauche",
+            "Stick droite",
+            "Stick droit haut",
+            "Stick droit bas",
+            "Stick droit gauche",
+            "Stick droit droite"
+          ]
+        }
+      }
+    },
+    {
+      "id": "gamepad",
+      "label": "Gamepad",
+      "help": "Up to two inputs per control. The sticks are passed to the game as they are.",
+      "tab": "Controls",
+      "group": "Game controls",
+      "icon": "gamepad",
+      "in": "input",
+      "bindings": {
+        "separator": "|",
+        "max": 2,
+        "actions": [
+          {
+            "label": "A",
+            "key": "gamepad/a",
+            "pad": true
+          },
+          {
+            "label": "B",
+            "key": "gamepad/b",
+            "pad": true
+          },
+          {
+            "label": "X",
+            "key": "gamepad/x",
+            "pad": true
+          },
+          {
+            "label": "Y",
+            "key": "gamepad/y",
+            "pad": true
+          },
+          {
+            "label": "LB",
+            "key": "gamepad/lb",
+            "pad": true
+          },
+          {
+            "label": "RB",
+            "key": "gamepad/rb",
+            "pad": true
+          },
+          {
+            "label": "LT",
+            "key": "gamepad/lt",
+            "pad": true
+          },
+          {
+            "label": "RT",
+            "key": "gamepad/rt",
+            "pad": true
+          },
+          {
+            "label": "Start",
+            "key": "gamepad/start",
+            "pad": true
+          },
+          {
+            "label": "Back",
+            "key": "gamepad/back",
+            "pad": true
+          },
+          {
+            "label": "L3",
+            "key": "gamepad/l3",
+            "pad": true
+          },
+          {
+            "label": "R3",
+            "key": "gamepad/r3",
+            "pad": true
+          },
+          {
+            "label": "D-pad up",
+            "key": "gamepad/dpad_up",
+            "pad": true
+          },
+          {
+            "label": "D-pad down",
+            "key": "gamepad/dpad_down",
+            "pad": true
+          },
+          {
+            "label": "D-pad left",
+            "key": "gamepad/dpad_left",
+            "pad": true
+          },
+          {
+            "label": "D-pad right",
+            "key": "gamepad/dpad_right",
+            "pad": true
+          }
+        ]
+      },
+      "defaults": {
+        "gamepad/a": "\"A\"",
+        "gamepad/b": "\"B\"",
+        "gamepad/x": "\"X\"",
+        "gamepad/y": "\"Y\"",
+        "gamepad/lb": "\"LB\"",
+        "gamepad/rb": "\"RB\"",
+        "gamepad/lt": "\"LT\"",
+        "gamepad/rt": "\"RT\"",
+        "gamepad/start": "\"Start\"",
+        "gamepad/back": "\"Back\"",
+        "gamepad/l3": "\"L3\"",
+        "gamepad/r3": "\"R3\"",
+        "gamepad/dpad_up": "\"D-pad Up\"",
+        "gamepad/dpad_down": "\"D-pad Down\"",
+        "gamepad/dpad_left": "\"D-pad Left\"",
+        "gamepad/dpad_right": "\"D-pad Right\""
+      },
+      "l10n": {
+        "fr": {
+          "label": "Manette",
+          "help": "Jusqu'à deux entrées par commande. Les sticks sont transmis tels quels au jeu.",
+          "group": "Commandes du jeu",
+          "actions": [
+            "A",
+            "B",
+            "X",
+            "Y",
+            "LB",
+            "RB",
+            "LT",
+            "RT",
+            "Start",
+            "Back",
+            "L3",
+            "R3",
+            "Croix haut",
+            "Croix bas",
+            "Croix gauche",
+            "Croix droite"
+          ]
+        }
+      }
+    }
+  ]
+}

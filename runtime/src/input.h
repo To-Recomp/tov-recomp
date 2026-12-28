@@ -2,6 +2,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
 
 union SDL_Event;
 
@@ -27,6 +30,20 @@ struct Pad {
 void OnEvent(const SDL_Event& ev);
 // Current pad (gamepad if one is connected, merged with the keyboard) and its change counter (XINPUT_STATE.dwPacketNumber).
 Pad Current(uint32_t* packet);
+// "keyboard/<control>" -> SDL scancode names, "gamepad/<control>" -> pad input names ("A", "LB", "D-pad Up", "LT"...);
+// the controls are those of packaging/recomplauncher.json. A control absent from the map has no input.
+using Bindings = std::map<std::string, std::vector<std::string>>;
+void SetBindings(const Bindings& bindings);
+// The menu is there: the Guide button and Back + Start open it (TakeMenuRequest, once a press) and the game never sees Guide.
+void ReserveMenuButtons();
+bool TakeMenuRequest();
+// While suspended the game sees a controller at rest; afterwards, until every button was let go.
+void SetSuspended(bool suspended);
+// Rebinding: the next key (pad = false) or the next pad button or trigger; PollCapture gives its name once.
+void BeginCapture(bool pad);
+bool Capturing();
+bool PollCapture(std::string& name);
+void CancelCapture();
 // Starts the vibration of the connected gamepad; 0..65535 per motor.
 void Rumble(uint16_t low, uint16_t high);
 

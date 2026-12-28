@@ -15,7 +15,7 @@ endif()
 
 file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
 
-add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/menu.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
 set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
 target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
 # The GPU emulation is on the frame's critical path: optimized even when the generated code is built at -O1.
@@ -60,4 +60,28 @@ if(TOV_FFMPEG)
     target_include_directories(tov PRIVATE ${TOV_FFMPEG}/include)
     target_link_libraries(tov PRIVATE ${TOV_FFMPEG}/lib/libavcodec.a ${TOV_FFMPEG}/lib/libavutil.a $<IF:$<BOOL:${WIN32}>,bcrypt,m>)
     target_compile_definitions(tov PRIVATE TOV_HAVE_FFMPEG)
+endif()
+
+# The in-game settings menu: a checkout of To-Recomp/overlay (next to this repository by default). Without it the game
+# runs with the default settings.
+set(TOV_OVERLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../overlay CACHE PATH "checkout of To-Recomp/overlay")
+if(EXISTS ${TOV_OVERLAY_DIR}/src/ui/backend_vulkan.cpp)
+    # The overlay links this program's SDL3.
+    add_library(torecomp_sdl3 INTERFACE)
+    if(WIN32)
+        target_include_directories(torecomp_sdl3 INTERFACE ${TOV_SDL3}/include)
+        target_link_libraries(torecomp_sdl3 INTERFACE ${TOV_SDL3}/lib/libSDL3.dll.a)
+        target_link_libraries(tov PRIVATE imm32)
+    else()
+        target_link_libraries(torecomp_sdl3 INTERFACE PkgConfig::SDL3)
+    endif()
+    set(TOREC_OVERLAY_OPENGL OFF CACHE BOOL "" FORCE)
+    set(TOREC_OVERLAY_VULKAN ON CACHE BOOL "" FORCE)
+    set(TOREC_OVERLAY_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${TOV_OVERLAY_DIR} overlay EXCLUDE_FROM_ALL)
+    target_link_libraries(tov PRIVATE torecomp::overlay)
+    target_compile_definitions(tov PRIVATE TOV_HAVE_OVERLAY)
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../packaging/recomplauncher.json ${CMAKE_CURRENT_BINARY_DIR}/recomplauncher.json COPYONLY)
+else()
+    message(WARNING "no To-Recomp/overlay in ${TOV_OVERLAY_DIR}: the game is built without its in-game menu")
 endif()

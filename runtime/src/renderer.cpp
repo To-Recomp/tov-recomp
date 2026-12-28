@@ -3,6 +3,8 @@
 // destination memory address, and textures fetched from that address sample the host image. Swap presents the resolved
 // front buffer. State mapping follows Xenia's draw_util / pipeline cache (BSD 3-clause). GPL v3, see ../../LICENSE.
 #include "renderer.h"
+#include "menu.h"
+#include "settings.h"
 #include "input.h"
 
 #include <SDL3/SDL.h>
@@ -147,6 +149,8 @@ VkQueue g_queue = VK_NULL_HANDLE;
 uint32_t g_family = 0;
 VkSwapchainKHR g_swapchain = VK_NULL_HANDLE;
 std::vector<VkImage> g_sc_images;
+std::vector<VkImageView> g_sc_views;  // for the in-game menu
+bool g_sc_vsync = true;               // what the swapchain was made with
 VkFormat g_sc_format = VK_FORMAT_B8G8R8A8_UNORM;
 VkExtent2D g_sc_extent{1280, 720};
 VkCommandPool g_pool = VK_NULL_HANDLE;
@@ -558,8 +562,11 @@ void CreateSwapchain() {
     std::vector<VkPresentModeKHR> modes(n);
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_gpu, g_surface, &n, modes.data());
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    // V-Sync off presents at once (tearing), where the driver can.
+    g_sc_vsync = settings::vsync;
+    const VkPresentModeKHR wanted = g_sc_vsync ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
     for (auto m : modes)
-        if (m == VK_PRESENT_MODE_MAILBOX_KHR) mode = m;
+        if (m == wanted) mode = m;
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = g_surface;
     ci.minImageCount = std::max(caps.minImageCount + 1, 3u);
@@ -581,6 +588,16 @@ void CreateSwapchain() {
     vkGetSwapchainImagesKHR(g_dev, g_swapchain, &n, nullptr);
     g_sc_images.resize(n);
     vkGetSwapchainImagesKHR(g_dev, g_swapchain, &n, g_sc_images.data());
+    for (VkImageView view : g_sc_views) vkDestroyImageView(g_dev, view, nullptr);  // the device is idle
+    g_sc_views.assign(n, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < n; ++i) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = g_sc_images[i];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = g_sc_format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VK_CHECK(vkCreateImageView(g_dev, &vi, nullptr, &g_sc_views[i]));
+    }
 }
 
 void UploadDummy(Image& img, VkImageViewType) {
@@ -779,6 +796,7 @@ bool Init() {
     UploadDummy(g_dummy_3d, VK_IMAGE_VIEW_TYPE_3D);
     UploadDummy(g_dummy_array, VK_IMAGE_VIEW_TYPE_2D_ARRAY);
     g_init_failed = false;
+    menu::Init(g_window, {g_instance, g_gpu, g_dev, g_family, g_queue, g_sc_format, uint32_t(g_sc_images.size())});
     g_ready = true;
     return true;
 }
@@ -1916,22 +1934,54 @@ void Resolve() {
 
 uint64_t FrameCounter() { return g_frame_counter; }
 
+// TOV_KEY_REQUEST=<file>: its lines are SDL key names ("F1", "Down", "Return"); the file is read and deleted, and each key
+// is pressed and released through SDL's event queue, as typed in the window; "+M" only presses it (the game reads its
+// controller between frames, so a key must be held for it to see it) and "-M" releases it. For tests: synthetic X11 keys
+// do not reach SDL.
+void PushRequestedKeys() {
+    static const char* path = getenv("TOV_KEY_REQUEST");
+    if (!path) return;
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        const char held = line[0] == '+' || line[0] == '-' ? line[0] : 0;
+        const SDL_Scancode code = SDL_GetScancodeFromName(line + (held != 0));
+        if (code == SDL_SCANCODE_UNKNOWN) continue;
+        SDL_Event key{};
+        key.key.windowID = SDL_GetWindowID(g_window);
+        key.key.scancode = code;
+        key.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
+        for (const bool down : {true, false}) {
+            if (held && down != (held == '+')) continue;
+            key.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            key.key.down = down;
+            SDL_PushEvent(&key);
+        }
+    }
+    fclose(f);
+    remove(path);
+}
+
 void Swap(uint32_t front_phys, uint32_t, uint32_t) {
     g_stats.EndFrame();
     const Timed timed_swap{g_stats.swap};
     if (!Init()) return;
     // Pump window events; closing the window ends the process. F11 toggles fullscreen.
+    PushRequestedKeys();
     bool resized = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        const bool menu = menu::OnEvent(ev);
         input::OnEvent(ev);
         if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) _exit(0);
         // Wayland never reports the swapchain out of date on a resize, so follow the window's size event.
         if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) resized = true;
-        if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F11 && !ev.key.repeat)
+        if (!menu && ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F11 && !ev.key.repeat)
             SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
     }
-    if (resized) {
+    if (resized || g_sc_vsync != settings::vsync) {
         vkDeviceWaitIdle(g_dev);
         CreateSwapchain();
     }
@@ -2043,7 +2093,9 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
         // Scale to the window keeping the picture's proportions, black bars around it.
         const uint64_t ww = g_sc_extent.width, wh = g_sc_extent.height;
         uint32_t dw = g_sc_extent.width, dh = g_sc_extent.height;
-        if (ww * src.height > wh * src.width)
+        if (settings::stretch)
+            ;  // the whole window
+        else if (ww * src.height > wh * src.width)
             dw = uint32_t(wh * src.width / src.height);
         else
             dh = uint32_t(ww * src.height / src.width);
@@ -2067,7 +2119,9 @@ void Swap(uint32_t front_phys, uint32_t, uint32_t) {
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(Cmd(), sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     }
-    sc_barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    sc_barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    menu::Draw(Cmd(), g_sc_views[index], g_sc_extent);
+    sc_barrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     SubmitFrame(true, true);
     if (!dumped.empty()) {
         VK_CHECK(vkWaitForFences(g_dev, 1, &f.fence, VK_TRUE, UINT64_MAX));

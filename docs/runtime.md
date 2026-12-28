@@ -19,12 +19,22 @@ The generated code compiles to a 24 MB executable in about 30 s on 4 jobs. `TOV_
 
 ## Windows build and run
 
-`tools/build_windows.sh <ppc dir> <kernel_stubs.cpp> <simde dir>` cross-builds `tov.exe` on Linux with the Zig release pinned in `tools/zig.pin` (glslang and ffmpeg
+With `To-Recomp/overlay` next to the repository the Windows build has the in-game menu (`recomplauncher.json` in the pack). `tools/build_windows.sh <ppc dir> <kernel_stubs.cpp> <simde dir>` cross-builds `tov.exe` on Linux with the Zig release pinned in `tools/zig.pin` (glslang and ffmpeg
 included, built once into `/var/tmp/tov-win`); it needs a mingw SDL3 (`TOV_SDL3`), the Vulkan headers, cmake and ninja. `tools/windows_run.sh <pack> <default.pe>
 <data> <out> [seconds] ['A=1;B=2']` sends the pack and the disc data to the Windows test machine, waits until no other game runs there, starts the game on the
 console desktop and brings back `game.log` and the screenshots. The game needs Windows 10 1803 or newer (mirrored views of guest memory); without `TOV_CACHE`, saves
 go to `%LOCALAPPDATA%/tov-recomp/save`. The operating system specifics are in `runtime/src/host.cpp`. On Windows the whole guest space below `0xA0000000` is committed
 at start (2.5 GiB of commit charge; memory is used only when touched).
+
+## In-game menu
+
+F1, the pad's Guide button or Back + Start open the settings menu of every To-Recomp game, [To-Recomp/overlay](https://github.com/To-Recomp/overlay) over the Vulkan presentation (`src/menu.cpp`). Clone it next to this repository (or set `-DTOV_OVERLAY_DIR`); without it the game is built without the menu and keeps the default settings.
+
+- `packaging/recomplauncher.json` lists the settings; only those the runtime applies are in it: picture shape (16:9 or filled window), full screen, V-Sync, statistics, menu size and language, volume, output device, stick dead zone, controller family, keyboard and pad bindings. It is copied next to the program at build time (`TOREC_MANIFEST` overrides it). The shared entries come from the overlay's fragments; regenerate and check them with `../overlay/tools/sync-manifest.py packaging/recomplauncher.json --fragment ../overlay/packaging/settings-manifest.json --fragment ../overlay/packaging/bindings-xbox360.json --keep aspect --keep glyphs --keep stick_deadzone [--check]`.
+- `settings.toml` and `input.toml` are written in `--config <dir>`, else `RECOMPLAUNCHER_DATA`, else `~/.config/tov-recomp` (`%APPDATA%\tov-recomp`).
+- Keys are bound by their place on a US keyboard, so WASD stays under the same fingers on any layout. F1 and F11 are not bindable.
+- While the menu is open the game sees a controller at rest, and keeps running; on closing, input returns once every button is released.
+- Tests: `TOV_KEY_REQUEST=<file>` presses the SDL key names written there, one per line, `+Name` and `-Name` to hold and release (synthetic X11 keys do not reach SDL); `TOV_INPUT_FILE` holds pad buttons, `back start` included. The menu is not in `TOV_SCREENSHOT` pictures (those are the game's frame): capture the window.
 
 ## Frame rate
 

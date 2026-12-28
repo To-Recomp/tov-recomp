@@ -10,10 +10,12 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "guest.h"
 #include "renderer.h"
+#include "settings.h"
 
 using namespace tov;
 
@@ -27,14 +29,99 @@ bool g_keys[SDL_SCANCODE_COUNT] = {};
 Pad g_last;
 uint32_t g_packet = 0;
 
-// Keyboard layout: arrows = D-pad, WASD = left stick, J/K/U/I = A/B/X/Y, Q/E = shoulders, R/F = triggers, Return = Start, Tab = Back.
-struct KeyButton { SDL_Scancode key; uint16_t button; };
-constexpr KeyButton kKeyButtons[] = {
-    {SDL_SCANCODE_UP, kDpadUp}, {SDL_SCANCODE_DOWN, kDpadDown}, {SDL_SCANCODE_LEFT, kDpadLeft}, {SDL_SCANCODE_RIGHT, kDpadRight},
-    {SDL_SCANCODE_RETURN, kStart}, {SDL_SCANCODE_KP_ENTER, kStart}, {SDL_SCANCODE_TAB, kBack},
-    {SDL_SCANCODE_J, kA}, {SDL_SCANCODE_SPACE, kA}, {SDL_SCANCODE_K, kB}, {SDL_SCANCODE_BACKSPACE, kB}, {SDL_SCANCODE_U, kX}, {SDL_SCANCODE_I, kY},
-    {SDL_SCANCODE_Q, kLeftShoulder}, {SDL_SCANCODE_E, kRightShoulder},
+// What a binding can drive. The first 16 are bits of XINPUT_GAMEPAD.wButtons (in the order of kControls), then the
+// triggers and the stick directions.
+enum Target { kButton, kLeftTrigger, kRightTrigger, kLsUp, kLsDown, kLsLeft, kLsRight, kRsUp, kRsDown, kRsLeft, kRsRight };
+struct Control { const char* name; Target target; uint16_t bit; const char* keys; const char* pad; };
+// The default layout, the same as packaging/recomplauncher.json: keys by their place on a US keyboard ("|" between two).
+constexpr Control kControls[] = {
+    {"a", kButton, kA, "J|Space", "A"}, {"b", kButton, kB, "K|Backspace", "B"}, {"x", kButton, kX, "U", "X"}, {"y", kButton, kY, "I", "Y"},
+    {"lb", kButton, kLeftShoulder, "Q", "LB"}, {"rb", kButton, kRightShoulder, "E", "RB"},
+    {"lt", kLeftTrigger, 0, "R", "LT"}, {"rt", kRightTrigger, 0, "F", "RT"},
+    {"start", kButton, kStart, "Return|Keypad Enter", "Start"}, {"back", kButton, kBack, "Tab", "Back"},
+    {"l3", kButton, kLeftThumb, "", "L3"}, {"r3", kButton, kRightThumb, "", "R3"},
+    {"dpad_up", kButton, kDpadUp, "Up", "D-pad Up"}, {"dpad_down", kButton, kDpadDown, "Down", "D-pad Down"},
+    {"dpad_left", kButton, kDpadLeft, "Left", "D-pad Left"}, {"dpad_right", kButton, kDpadRight, "Right", "D-pad Right"},
+    {"stick_up", kLsUp, 0, "W", ""}, {"stick_down", kLsDown, 0, "S", ""}, {"stick_left", kLsLeft, 0, "A", ""}, {"stick_right", kLsRight, 0, "D", ""},
+    {"rstick_up", kRsUp, 0, "", ""}, {"rstick_down", kRsDown, 0, "", ""}, {"rstick_left", kRsLeft, 0, "", ""}, {"rstick_right", kRsRight, 0, "", ""},
 };
+
+// A pad input: a button, or one of the two triggers past half way.
+struct PadInput { const char* name; int button; int axis; };
+constexpr PadInput kPadInputs[] = {
+    {"A", SDL_GAMEPAD_BUTTON_SOUTH, -1}, {"B", SDL_GAMEPAD_BUTTON_EAST, -1}, {"X", SDL_GAMEPAD_BUTTON_WEST, -1}, {"Y", SDL_GAMEPAD_BUTTON_NORTH, -1},
+    {"LB", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, -1}, {"RB", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, -1},
+    {"LT", -1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER}, {"RT", -1, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER},
+    {"Start", SDL_GAMEPAD_BUTTON_START, -1}, {"Back", SDL_GAMEPAD_BUTTON_BACK, -1},
+    {"L3", SDL_GAMEPAD_BUTTON_LEFT_STICK, -1}, {"R3", SDL_GAMEPAD_BUTTON_RIGHT_STICK, -1},
+    {"D-pad Up", SDL_GAMEPAD_BUTTON_DPAD_UP, -1}, {"D-pad Down", SDL_GAMEPAD_BUTTON_DPAD_DOWN, -1},
+    {"D-pad Left", SDL_GAMEPAD_BUTTON_DPAD_LEFT, -1}, {"D-pad Right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT, -1},
+};
+
+struct KeyBind { SDL_Scancode key; const Control* control; };
+struct PadBind { const PadInput* input; const Control* control; };
+std::vector<KeyBind> g_key_binds;  // g_mutex
+std::vector<PadBind> g_pad_binds;  // g_mutex
+bool g_bound = false;
+
+const PadInput* FindPadInput(const std::string& name) {
+    for (const PadInput& i : kPadInputs)
+        if (name == i.name) return &i;
+    return nullptr;
+}
+
+void Bind(const Control& c, const std::string& key_or_pad, bool pad) {
+    if (pad) {
+        if (const PadInput* i = FindPadInput(key_or_pad)) g_pad_binds.push_back({i, &c});
+    } else if (const SDL_Scancode k = SDL_GetScancodeFromName(key_or_pad.c_str()); k != SDL_SCANCODE_UNKNOWN) {
+        g_key_binds.push_back({k, &c});
+    }
+}
+
+void BindDefaults() {  // g_mutex held
+    g_bound = true;
+    for (const Control& c : kControls)
+        for (const bool pad : {false, true}) {
+            const std::string names = pad ? c.pad : c.keys;
+            for (size_t from = 0; from < names.size();) {
+                const size_t end = std::min(names.find('|', from), names.size());
+                Bind(c, names.substr(from, end - from), pad);
+                from = end + 1;
+            }
+        }
+}
+
+bool Down(const PadInput& i) {
+    if (i.axis >= 0) return SDL_GetGamepadAxis(g_gamepad, SDL_GamepadAxis(i.axis)) > 16000;
+    return SDL_GetGamepadButton(g_gamepad, SDL_GamepadButton(i.button));
+}
+
+void Press(Pad& p, const Control& c) {
+    switch (c.target) {
+        case kButton: p.buttons |= c.bit; break;
+        case kLeftTrigger: p.left_trigger = 255; break;
+        case kRightTrigger: p.right_trigger = 255; break;
+        case kLsUp: p.ly = 32767; break;
+        case kLsDown: p.ly = -32767; break;
+        case kLsLeft: p.lx = -32767; break;
+        case kLsRight: p.lx = 32767; break;
+        case kRsUp: p.ry = 32767; break;
+        case kRsDown: p.ry = -32767; break;
+        case kRsLeft: p.rx = -32767; break;
+        case kRsRight: p.rx = 32767; break;
+    }
+}
+
+void DeadZone(int16_t& x, int16_t& y) {
+    const float zone = settings::deadzone * 32767.0f;
+    if (zone > 0 && float(x) * x + float(y) * y <= zone * zone) x = y = 0;
+}
+
+bool g_suspended = false, g_wait_release = false, g_menu_reserved = false, g_menu_down = false, g_menu_request = false;
+enum class CaptureState { None, Key, Pad };
+CaptureState g_capture = CaptureState::None;
+bool g_capture_armed = false;  // pad: every input was released since the capture began
+std::string g_captured;
 
 // TOV_INPUT_SCRIPT="<frame>:<button>:<hold frames>,..." presses buttons by itself at presented-frame numbers; for automated tests only.
 // Buttons: a b x y start back up down left right lb rb; left stick: lup ldown lleft lright.
@@ -117,36 +204,49 @@ void OpenFirstGamepad() {
 
 int16_t Axis(SDL_GamepadAxis a) { return SDL_GetGamepadAxis(g_gamepad, a); }
 
+// The pad as the player holds it, before what the menu does to it.
 Pad Read() {  // g_mutex held
+    if (!g_bound) BindDefaults();
     Pad p;
     if (g_gamepad) {
-        struct Map { SDL_GamepadButton sdl; uint16_t bit; };
-        static constexpr Map map[] = {
-            {SDL_GAMEPAD_BUTTON_DPAD_UP, kDpadUp}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDpadDown}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kDpadLeft},
-            {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kDpadRight}, {SDL_GAMEPAD_BUTTON_START, kStart}, {SDL_GAMEPAD_BUTTON_BACK, kBack},
-            {SDL_GAMEPAD_BUTTON_LEFT_STICK, kLeftThumb}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kRightThumb}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kLeftShoulder},
-            {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kRightShoulder}, {SDL_GAMEPAD_BUTTON_GUIDE, kGuide}, {SDL_GAMEPAD_BUTTON_SOUTH, kA},
-            {SDL_GAMEPAD_BUTTON_EAST, kB}, {SDL_GAMEPAD_BUTTON_WEST, kX}, {SDL_GAMEPAD_BUTTON_NORTH, kY},
-        };
-        for (const auto& m : map)
-            if (SDL_GetGamepadButton(g_gamepad, m.sdl)) p.buttons |= m.bit;
         p.lx = Axis(SDL_GAMEPAD_AXIS_LEFTX);
         p.ly = int16_t(-std::max<int>(Axis(SDL_GAMEPAD_AXIS_LEFTY), -32767));  // SDL: down is positive; XInput: up is positive
         p.rx = Axis(SDL_GAMEPAD_AXIS_RIGHTX);
         p.ry = int16_t(-std::max<int>(Axis(SDL_GAMEPAD_AXIS_RIGHTY), -32767));
-        p.left_trigger = uint8_t(std::max<int>(Axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
-        p.right_trigger = uint8_t(std::max<int>(Axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
+        DeadZone(p.lx, p.ly);
+        DeadZone(p.rx, p.ry);
+        for (const PadBind& b : g_pad_binds) {
+            if (b.control->target == kLeftTrigger && b.input->axis >= 0)  // a trigger on a trigger keeps its travel
+                p.left_trigger = std::max(p.left_trigger, uint8_t(std::max<int>(Axis(SDL_GamepadAxis(b.input->axis)), 0) >> 7));
+            else if (b.control->target == kRightTrigger && b.input->axis >= 0)
+                p.right_trigger = std::max(p.right_trigger, uint8_t(std::max<int>(Axis(SDL_GamepadAxis(b.input->axis)), 0) >> 7));
+            else if (Down(*b.input))
+                Press(p, *b.control);
+        }
+        if (SDL_GetGamepadButton(g_gamepad, SDL_GAMEPAD_BUTTON_GUIDE)) p.buttons |= kGuide;
     }
-    for (const auto& k : kKeyButtons)
-        if (g_keys[k.key]) p.buttons |= k.button;
+    for (const KeyBind& b : g_key_binds)
+        if (g_keys[b.key]) Press(p, *b.control);
     p.buttons |= ScriptedButtons(&p.lx, &p.ly);
     p.buttons |= FileButtons(&p.lx, &p.ly);
-    if (g_keys[SDL_SCANCODE_A]) p.lx = -32767;
-    if (g_keys[SDL_SCANCODE_D]) p.lx = 32767;
-    if (g_keys[SDL_SCANCODE_W]) p.ly = 32767;
-    if (g_keys[SDL_SCANCODE_S]) p.ly = -32767;
-    if (g_keys[SDL_SCANCODE_R]) p.left_trigger = 255;
-    if (g_keys[SDL_SCANCODE_F]) p.right_trigger = 255;
+    return p;
+}
+
+// What the game sees.
+Pad Filtered() {  // g_mutex held
+    Pad p = Read();
+    if (g_menu_reserved) {
+        const bool menu = (p.buttons & kGuide) || (p.buttons & (kBack | kStart)) == (kBack | kStart);
+        if (menu && !g_menu_down) g_menu_request = true;
+        g_menu_down = menu;
+        p.buttons &= ~kGuide;
+        if (menu) g_wait_release = true;  // the combination is the menu's: the game gets neither half once both are down
+    }
+    if (g_suspended) return Pad{};
+    if (g_wait_release) {
+        if (p.buttons || p.left_trigger > 30 || p.right_trigger > 30) return Pad{};
+        g_wait_release = false;
+    }
     return p;
 }
 
@@ -157,6 +257,14 @@ void OnEvent(const SDL_Event& ev) {
     switch (ev.type) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
+            if (g_capture == CaptureState::Key && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                // F1 and F11 belong to the menu and the window.
+                if (ev.key.scancode != SDL_SCANCODE_F1 && ev.key.scancode != SDL_SCANCODE_F11) {
+                    g_captured = SDL_GetScancodeName(ev.key.scancode);
+                    g_capture = CaptureState::None;
+                }
+                return;
+            }
             if (ev.key.scancode < SDL_SCANCODE_COUNT) g_keys[ev.key.scancode] = ev.type == SDL_EVENT_KEY_DOWN;
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -180,10 +288,76 @@ void OnEvent(const SDL_Event& ev) {
 Pad Current(uint32_t* packet) {
     std::lock_guard lock(g_mutex);
     if (!g_gamepad) OpenFirstGamepad();
-    const Pad p = Read();
+    const Pad p = Filtered();
     if (!(p == g_last)) { g_last = p; ++g_packet; }
     if (packet) *packet = g_packet;
     return p;
+}
+
+void SetBindings(const Bindings& bindings) {
+    std::lock_guard lock(g_mutex);
+    g_bound = true;
+    g_key_binds.clear();
+    g_pad_binds.clear();
+    for (const auto& [key, names] : bindings) {
+        const size_t slash = key.find('/');
+        const bool pad = key.compare(0, slash, "gamepad") == 0;
+        for (const Control& c : kControls)
+            if (key.substr(slash + 1) == c.name)
+                for (const std::string& name : names) Bind(c, name, pad);
+    }
+}
+
+void ReserveMenuButtons() {
+    std::lock_guard lock(g_mutex);
+    g_menu_reserved = true;
+}
+
+bool TakeMenuRequest() {
+    std::lock_guard lock(g_mutex);
+    Filtered();  // the game may not be polling (a loading screen)
+    return std::exchange(g_menu_request, false);
+}
+
+void SetSuspended(bool suspended) {
+    std::lock_guard lock(g_mutex);
+    if (g_suspended && !suspended) g_wait_release = true;
+    g_suspended = suspended;
+}
+
+void BeginCapture(bool pad) {
+    std::lock_guard lock(g_mutex);
+    g_capture = pad ? CaptureState::Pad : CaptureState::Key;
+    g_capture_armed = false;
+    g_captured.clear();
+}
+
+bool Capturing() {
+    std::lock_guard lock(g_mutex);
+    return g_capture != CaptureState::None || !g_captured.empty();
+}
+
+bool PollCapture(std::string& name) {
+    std::lock_guard lock(g_mutex);
+    if (g_capture == CaptureState::Pad && g_gamepad) {
+        const PadInput* down = nullptr;
+        for (const PadInput& i : kPadInputs)
+            if (Down(i)) { down = &i; break; }
+        if (!down) g_capture_armed = true;  // the button that started the capture is still held at first
+        else if (g_capture_armed) {
+            g_captured = down->name;
+            g_capture = CaptureState::None;
+        }
+    }
+    if (g_captured.empty()) return false;
+    name = std::exchange(g_captured, {});
+    return true;
+}
+
+void CancelCapture() {
+    std::lock_guard lock(g_mutex);
+    g_capture = CaptureState::None;
+    g_captured.clear();
 }
 
 void Rumble(uint16_t low, uint16_t high) {

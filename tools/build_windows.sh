@@ -47,7 +47,9 @@ cp -r "$VKH/vulkan" "$VKH/vk_video" "$WORK/deps/include/"
 cmake -S "$HERE/runtime" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$HERE/tools/windows_toolchain.cmake" \
     -DTOV_PPC_DIR="$PPC" -DTOV_STUBS_FILE="$STUBS" -DTOV_SIMDE_DIR="$SIMDE" -DTOV_SDL3="$WORK/deps/sdl3" \
     -DTOV_GLSLANG="$WORK/glslang" -DTOV_FFMPEG="$WORK/ffmpeg" \
+    -DCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json=ON \
     -DVulkan_INCLUDE_DIR="$WORK/deps/include" -DVulkan_LIBRARY="$WORK/deps/lib/vulkan-1.lib"
 nice -n 19 ionice -c3 cmake --build "$WORK/build" -j3
 cp "$WORK/build/tov.exe" "$SDL3/bin/SDL3.dll" "$WORK/pack/"
+[ ! -f "$WORK/build/recomplauncher.json" ] || cp "$WORK/build/recomplauncher.json" "$WORK/pack/"  # the in-game menu
 echo "[win] wrote $WORK/pack/tov.exe"

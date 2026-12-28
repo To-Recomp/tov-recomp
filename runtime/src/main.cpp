@@ -11,6 +11,7 @@
 
 #include "guest.h"
 #include "host.h"
+#include "menu.h"
 
 PPC_EXTERN_FUNC(_xstart);
 
@@ -22,10 +23,11 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (!strcmp(argv[i], "--pe") && i + 1 < argc) pe_path = argv[++i];
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
+        else if (!strcmp(argv[i], "--config") && i + 1 < argc) tov::menu::SetConfigDir(argv[++i]);
         else if (!strcmp(argv[i], "--region") && i + 1 < argc) tov::g_game_region = uint32_t(strtoul(argv[++i], nullptr, 0));
         else if (!strcmp(argv[i], "--language") && i + 1 < argc) tov::g_language = uint32_t(strtoul(argv[++i], nullptr, 0));
     if (!pe_path) {
-        fprintf(stderr, "usage: tov --pe <default.pe> [--data <extracted disc data directory>] [--region <XEX region flags>] [--language <X_LANGUAGE>]\n");
+        fprintf(stderr, "usage: tov --pe <default.pe> [--data <extracted disc data directory>] [--config <settings directory>] [--region <XEX region flags>] [--language <X_LANGUAGE>]\n");
         return 2;
     }
     tov::host::Init();
