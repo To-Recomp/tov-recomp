@@ -1,5 +1,7 @@
 #!/bin/sh
 # The launcher's `start`: tov-start --data DIR. Saves stay in DIR/save, which a rebuild does not touch.
+# A launcher run from an AppImage leaks its bundle's variables: neither the Python nor the game may see them.
+unset PYTHONHOME PYTHONPATH LD_LIBRARY_PATH LD_PRELOAD
 root=$(cd "$(dirname "$0")" && pwd)
 [ "$1" = --data ] && [ -n "$2" ] || { echo "usage: tov-start --data DIR" >&2; exit 2; }
 data=$2; shift 2
