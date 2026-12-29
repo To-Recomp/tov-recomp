@@ -1,0 +1,15 @@
+This archive holds the build inputs of the Tales of Vesperia recompilation, without any game data or code of the game.
+
+tov-recomp (runtime, tools)          GPL-3.0      https://github.com/To-Recomp/tov-recomp (the tag of VERSION is the source)
+XenonRecomp fork (toolkit/bin)       MIT          https://github.com/hedge-dev/XenonRecomp ; its disassembler is GPL
+Xenia shader translator              BSD-3-Clause https://github.com/xenia-project/xenia
+To-Recomp/overlay                    MIT          https://github.com/To-Recomp/overlay
+Dear ImGui                           MIT          https://github.com/ocornut/imgui
+nlohmann/json                        MIT          https://github.com/nlohmann/json
+SDL3                                 zlib         https://github.com/libsdl-org/SDL
+glslang                              BSD-3-Clause, Apache-2.0  https://github.com/KhronosGroup/glslang
+FFmpeg 8.0 (libavcodec, libavutil)   LGPL-2.1+    https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz (built by tools/build_ffmpeg.sh, sources unmodified)
+simde                                MIT          https://github.com/simd-everywhere/simde
+fmt, toml++, xxHash                  MIT, MIT, BSD-2-Clause (in XenonAnalyse and XenonRecomp)
+Zig                                  MIT, with LLVM (Apache-2.0 with exceptions), glibc headers (LGPL) and mingw-w64 (ZPL); see zig/LICENSE
+Python                               PSF License  https://www.python.org

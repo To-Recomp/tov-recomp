@@ -19,8 +19,9 @@ uint8_t* MapGuestSpace();
 void DiscardPages(void* p, size_t size);
 
 uint32_t ThreadId();
-// Ends the calling guest thread from inside guest code (ExTerminateThread).
-[[noreturn]] void ExitThread();
+// Thrown to end the calling guest thread from inside guest code (ExTerminateThread); caught where the thread was entered.
+// An exception, not pthread_exit: glibc's forced unwinding crashes in a binary that carries its own unwinder (Zig builds).
+struct ThreadExit {};
 
 // Binary file descriptors. `directory` opens a handle that only stands for the directory.
 int OpenFile(const std::string& path, bool writable, bool directory);

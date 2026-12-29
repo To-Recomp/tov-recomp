@@ -9,20 +9,29 @@ set(CMAKE_CXX_STANDARD 20)
 set(TOV_PPC_DIR "" CACHE PATH "directory with ppc_recomp.*.cpp, ppc_config.h, ppc_context.h")
 set(TOV_SIMDE_DIR "" CACHE PATH "simde headers (directory containing x86/sse.h)")
 set(TOV_STUBS_FILE "" CACHE FILEPATH "weak import stubs written by tools/gen_import_stubs.py")
-if(NOT TOV_PPC_DIR OR NOT TOV_SIMDE_DIR OR NOT TOV_STUBS_FILE)
+# TOV_HOST_ONLY builds the host as the static library `tovhost`, with no generated code: what the release archives carry
+# (tools/build_toolkit.sh). tools/prepare.py compiles the player's generated code and links it with that library. TOV_PPC_DIR
+# then only provides ppc_config.h and ppc_context.h.
+option(TOV_HOST_ONLY "build the host library only" OFF)
+if(NOT TOV_PPC_DIR OR NOT TOV_SIMDE_DIR OR (NOT TOV_STUBS_FILE AND NOT TOV_HOST_ONLY))
     message(FATAL_ERROR "set TOV_PPC_DIR, TOV_SIMDE_DIR and TOV_STUBS_FILE")
 endif()
 
-file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
-
-add_executable(tov src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/menu.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp ${TOV_STUBS_FILE} ${TOV_GENERATED})
+set(TOV_SOURCES src/main.cpp src/host.cpp src/guest.cpp src/kernel.cpp src/kernel_core.cpp src/kernel_objects.cpp src/kernel_misc.cpp src/format.cpp src/kernel_video.cpp src/kernel_file.cpp src/kernel_xam.cpp src/input.cpp src/audio_out.cpp src/menu.cpp src/xma.cpp src/gpu.cpp src/gpu_shader.cpp src/renderer.cpp src/gpu_texture.cpp src/trace.cpp)
+if(TOV_HOST_ONLY)
+    add_library(tov STATIC ${TOV_SOURCES})
+    set_target_properties(tov PROPERTIES OUTPUT_NAME tovhost)
+else()
+    file(GLOB TOV_GENERATED ${TOV_PPC_DIR}/ppc_recomp.*.cpp ${TOV_PPC_DIR}/ppc_func_mapping.cpp)
+    add_executable(tov ${TOV_SOURCES} ${TOV_STUBS_FILE} ${TOV_GENERATED})
+endif()
 set(TOV_XENIA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xenia)
 target_sources(tov PRIVATE ${TOV_XENIA}/xenia/gpu/shader.cc ${TOV_XENIA}/xenia/gpu/shader_translator.cc ${TOV_XENIA}/xenia/gpu/shader_translator_disasm.cc ${TOV_XENIA}/xenia/gpu/ucode.cc ${TOV_XENIA}/xenia/gpu/registers.cc)
 # The GPU emulation is on the frame's critical path: optimized even when the generated code is built at -O1.
 set_source_files_properties(src/renderer.cpp src/gpu.cpp src/gpu_texture.cpp PROPERTIES COMPILE_OPTIONS -O3)
 target_include_directories(tov PRIVATE src ${TOV_PPC_DIR} ${TOV_SIMDE_DIR} ${TOV_XENIA})
 # Zig's clang spells the CPU level x86_64_v3.
-target_compile_options(tov PRIVATE $<IF:$<BOOL:${WIN32}>,-mcpu=x86_64_v3,-march=x86-64-v3> -fno-strict-aliasing -w)
+target_compile_options(tov PRIVATE $<IF:$<OR:$<BOOL:${WIN32}>,$<BOOL:${TOV_ZIG}>>,-mcpu=x86_64_v3,-march=x86-64-v3> -fno-strict-aliasing -w)
 # Indirect guest calls go through tov::CallIndirect (src/indirect.h, force-included).
 target_compile_definitions(tov PRIVATE "PPC_CALL_INDIRECT_FUNC(x)=tov::CallIndirect(ctx,base,x)")
 target_compile_options(tov PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/indirect.h)
@@ -34,15 +43,19 @@ endif()
 find_package(Vulkan REQUIRED)
 if(WIN32)
     target_compile_definitions(tov PRIVATE _FILE_OFFSET_BITS=64)  # off_t, stat: disc files past 2 GiB
-    # Cross-built by tools/build_windows.sh: TOV_SDL3 is a mingw SDL3 prefix (include/SDL3, lib/libSDL3.dll.a, bin/SDL3.dll).
-    set(TOV_SDL3 "" CACHE PATH "mingw SDL3 prefix")
-    target_include_directories(tov PRIVATE ${TOV_SDL3}/include)
-    target_link_libraries(tov PRIVATE Vulkan::Vulkan ${TOV_SDL3}/lib/libSDL3.dll.a winmm)
+endif()
+# Builds with Zig (tools/build_toolkit.sh) take SDL3 from a prefix: include/SDL3 and lib/libSDL3.dll.a or lib/libSDL3.so.
+set(TOV_SDL3 "" CACHE PATH "SDL3 prefix, instead of pkg-config")
+if(TOV_SDL3)
+    add_library(tov_sdl3 INTERFACE)
+    target_include_directories(tov_sdl3 INTERFACE ${TOV_SDL3}/include)
+    target_link_libraries(tov_sdl3 INTERFACE $<IF:$<BOOL:${WIN32}>,${TOV_SDL3}/lib/libSDL3.dll.a,${TOV_SDL3}/lib/libSDL3.so>)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-    target_link_libraries(tov PRIVATE pthread Vulkan::Vulkan PkgConfig::SDL3)
+    add_library(tov_sdl3 ALIAS PkgConfig::SDL3)
 endif()
+target_link_libraries(tov PRIVATE Vulkan::Vulkan tov_sdl3 $<IF:$<BOOL:${WIN32}>,winmm,pthread>)
 
 # Shader compilation needs glslang's libraries (the Xenos shaders are translated to GLSL and compiled in the process): build them with
 # tools/build_glslang.sh and pass the prefix as TOV_GLSLANG.
@@ -68,12 +81,9 @@ set(TOV_OVERLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../overlay CACHE PATH "checko
 if(EXISTS ${TOV_OVERLAY_DIR}/src/ui/backend_vulkan.cpp)
     # The overlay links this program's SDL3.
     add_library(torecomp_sdl3 INTERFACE)
+    target_link_libraries(torecomp_sdl3 INTERFACE tov_sdl3)
     if(WIN32)
-        target_include_directories(torecomp_sdl3 INTERFACE ${TOV_SDL3}/include)
-        target_link_libraries(torecomp_sdl3 INTERFACE ${TOV_SDL3}/lib/libSDL3.dll.a)
         target_link_libraries(tov PRIVATE imm32)
-    else()
-        target_link_libraries(torecomp_sdl3 INTERFACE PkgConfig::SDL3)
     endif()
     set(TOREC_OVERLAY_OPENGL OFF CACHE BOOL "" FORCE)
     set(TOREC_OVERLAY_VULKAN ON CACHE BOOL "" FORCE)
