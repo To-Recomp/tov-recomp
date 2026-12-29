@@ -1,4 +1,6 @@
 #!/bin/sh
 # The launcher's `prepare`: tools/prepare.py with the archive's own Python.
+# A launcher run from an AppImage leaks its bundle's variables: neither the Python nor the game may see them.
+unset PYTHONHOME PYTHONPATH LD_LIBRARY_PATH LD_PRELOAD
 root=$(cd "$(dirname "$0")" && pwd)
 exec "$root/python/bin/python3" "$root/tools/prepare.py" "$@"
