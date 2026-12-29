@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run the Windows build (tools/build_windows.sh) on a Windows machine reached over SSH (PowerShell shell, administrator,
+# Run a prepared Windows build (the bin/ folder tov-prepare writes) on a Windows machine reached over SSH (PowerShell shell, administrator,
 # rsync from MSYS2), on its console desktop, and bring the log and screenshots back.
 #
 #   tools/windows_run.sh <pack dir> <default.pe> <disc data dir> <out dir> [seconds, default 120] ['A=1;B=2']

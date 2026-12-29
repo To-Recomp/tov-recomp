@@ -2,7 +2,7 @@
 # Builds glslang (Khronos' GLSL to SPIR-V compiler, BSD-3-Clause and Apache-2.0) as static libraries for the runtime's shader compiler:
 # the translated Xenos shaders are compiled in the process, no glslangValidator is needed to run the game. The sources are downloaded
 # to a scratch directory and never enter this repository. Usage: tools/build_glslang.sh <prefix>   then   cmake ... -DTOV_GLSLANG=<prefix>
-# TOV_TOOLCHAIN=<cmake toolchain file> cross-builds (tools/build_windows.sh).
+# TOV_TOOLCHAIN=<cmake toolchain file> cross-builds (tools/build_toolkit.sh).
 set -e
 PREFIX=${1:?usage: build_glslang.sh <prefix>}
 VERSION=15.4.0

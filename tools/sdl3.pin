@@ -1,0 +1,4 @@
+# SDL3 (zlib licence) used by tools/build_toolkit.sh: version, then "<name> <sha256> <url>".
+version 3.4.22
+mingw ae41d22d9ce52214e9d691415caaa1205d9e3eedd0a903a87b0202dba73975c0 https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-mingw.tar.gz
+source 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz

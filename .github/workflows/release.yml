@@ -1,0 +1,90 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (or vX.Y.Z-rc.N, published as a pre-release) builds the archives the To-Recomp launcher installs and
+# publishes them with SHA256SUMS, after the tests of ci.yml. An archive holds tools only (tools/package.sh): the player's
+# machine translates and compiles their own game. workflow_dispatch is a dry run: artifacts, no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
+  archives:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tov-recomp
+      - uses: actions/checkout@v7
+        with:
+          repository: To-Recomp/overlay
+          path: overlay
+      - uses: actions/checkout@v7
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: v1.4.363
+          path: vulkan-headers
+      # The headers SDL3 is built against; it loads those libraries at run time, so no player needs their -dev packages.
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build llvm pkg-config libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libdbus-1-dev
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-ci.${GITHUB_SHA::7}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Build and package
+        working-directory: tov-recomp
+        env:
+          VULKAN_HEADERS: ${{ github.workspace }}/vulkan-headers/include
+        run: |
+          for os in linux windows; do
+            tools/build_toolkit.sh $os /var/tmp/tov-tk-out/$os
+            tools/package.sh $os "${{ steps.version.outputs.version }}" /var/tmp/tov-tk-out/$os "$GITHUB_WORKSPACE/dist"
+          done
+          cd "$GITHUB_WORKSPACE/dist" && sha256sum tov-recomp-* > SHA256SUMS && cat SHA256SUMS
+      # The Linux archive as a player gets it: its own Python and Zig start, and a bad input is refused.
+      - name: Smoke test of the Linux archive
+        run: |
+          mkdir smoke && tar -C smoke -xzf dist/tov-recomp-*-linux-x86_64.tar.gz && cd smoke/tov-recomp-*
+          ./tov-prepare --help > /dev/null
+          ./zig/zig version
+          if ./tov-prepare /dev/null /dev/null --data /tmp/none > out.txt; then exit 1; fi
+          grep -q "result failed" out.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: dist/*
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [archives, tests]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "tov-recomp $GITHUB_REF_NAME" --notes-file packaging/README.txt $pre

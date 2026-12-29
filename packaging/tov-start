@@ -1,0 +1,8 @@
+#!/bin/sh
+# The launcher's `start`: tov-start --data DIR. Saves stay in DIR/save, which a rebuild does not touch.
+root=$(cd "$(dirname "$0")" && pwd)
+[ "$1" = --data ] && [ -n "$2" ] || { echo "usage: tov-start --data DIR" >&2; exit 2; }
+data=$2; shift 2
+[ -x "$data/bin/tov" ] || { echo "the game is not prepared in $data" >&2; exit 1; }
+export TOV_CACHE="$data/save/cache"
+exec "$data/bin/tov" --pe "$data/game/default.pe" --data "$data/disc" --config "$data" "$@"

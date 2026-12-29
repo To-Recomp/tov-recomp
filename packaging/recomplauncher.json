@@ -1,6 +1,64 @@
 {
   "format": 1,
   "repo": "To-Recomp/tov-recomp",
+  "inputs": [
+    {
+      "id": "disc",
+      "role": "disc",
+      "label": "Disc image (Xbox 360, Japan)",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "executable",
+      "role": "game",
+      "label": "default.pe (your decrypted default.xex, see the README)",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pe"
+          ]
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "tov-prepare.cmd",
+      "tov-prepare"
+    ],
+    "args": [
+      "{input:disc}",
+      "{input:executable}",
+      "--data",
+      "{data}"
+    ],
+    "label": "Checking the files, copying the game (6 GB) and building it on this computer (a few minutes; nothing is downloaded)",
+    "done": [
+      "{data}/prepared.json"
+    ],
+    "keeps_copy": false
+  },
+  "start": {
+    "program": [
+      "tov-start.cmd",
+      "tov-start"
+    ],
+    "args": [
+      "--data",
+      "{data}"
+    ]
+  },
+  "saves": [
+    "{data}/save/content"
+  ],
   "config": [
     {
       "id": "main",

@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <chrono>
 #include "xma.h"
 #include <iterator>
 #include <vector>
@@ -53,7 +55,12 @@ int main(int argc, char** argv) {
     tov::host::InstallFaultHandler(tov::g_base);
 
     tov::Log("starting at the entry point\n");
-    const uint32_t result = tov::CallGuest(_xstart);
-    tov::Log("guest returned 0x%x\n", result);
+    try {
+        const uint32_t result = tov::CallGuest(_xstart);
+        tov::Log("guest returned 0x%x\n", result);
+    } catch (const tov::host::ThreadExit&) {
+        // The entry thread ended itself: the game goes on in its other threads.
+        for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+    }
     return 0;
 }

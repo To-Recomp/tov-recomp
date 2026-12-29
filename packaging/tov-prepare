@@ -1,0 +1,4 @@
+#!/bin/sh
+# The launcher's `prepare`: tools/prepare.py with the archive's own Python.
+root=$(cd "$(dirname "$0")" && pwd)
+exec "$root/python/bin/python3" "$root/tools/prepare.py" "$@"

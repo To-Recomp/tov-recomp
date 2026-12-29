@@ -30,7 +30,7 @@ MAX_PASSES = 8
 
 
 def run(cmd: list, log: Path | None = None) -> int:
-    nice = ["nice", "-n", "19"]
+    nice = ["nice", "-n", "19"] if shutil.which("nice") else []  # no nice on Windows
     out = log.open("w") if log else None
     try:
         return subprocess.run(nice + [str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT if out else None).returncode
@@ -77,19 +77,22 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     release, inp, work, build = argv[1], Path(argv[2]), Path(argv[3]), Path(argv[4])
-    config = ROOT / "config" / f"{release}.toml"
+    build = Path(build)
     pe, xex = inp / "default.pe", inp / "default.xex"
     ok, msg = input_check.check_file(pe) if pe.is_file() else (False, "default.pe missing")
     if not ok or not xex.is_file():
         print(f"input refused: {msg if not ok else 'default.xex missing'}", file=sys.stderr)
         return 1
+    return generate(ROOT / "config" / f"{release}.toml", pe, xex, work, build / "XenonAnalyse" / "XenonAnalyse",
+                    build / "XenonRecomp" / "XenonRecomp", ROOT / "xenon" / "XenonUtils" / "ppc_context.h")
+
+
+def generate(config: Path, pe: Path, xex: Path, work: Path, analyse: Path, recomp: Path, context: Path) -> int:
+    """XenonAnalyse, XenonRecomp until no switch case leaves its function, then the source fixes. Writes <work>/ppc/."""
     work.mkdir(parents=True, exist_ok=True)
     shutil.copy(config, work / config.name)
     for src in (pe, xex):
-        dst = work / src.name
-        dst.unlink(missing_ok=True)
-        dst.symlink_to(src.resolve())
-    analyse, recomp = build / "XenonAnalyse" / "XenonAnalyse", build / "XenonRecomp" / "XenonRecomp"
+        shutil.copyfile(src, work / src.name)  # not a link: Windows needs a privilege for one
     if run([analyse, work / "default.pe", work / "default.xex", work / "switch_tables.toml"]) != 0:
         print("XenonAnalyse failed", file=sys.stderr)
         return 1
@@ -98,7 +101,7 @@ def main(argv: list[str]) -> int:
     for n in range(1, MAX_PASSES + 1):
         shutil.rmtree(work / "ppc", ignore_errors=True)
         (work / "ppc").mkdir()
-        if run([recomp, work / config.name, ROOT / "xenon" / "XenonUtils" / "ppc_context.h"], log) != 0:
+        if run([recomp, work / config.name, context], log) != 0:
             print("XenonRecomp failed, see", log, file=sys.stderr)
             return 1
         text = log.read_text(errors="replace")
@@ -120,5 +123,3 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

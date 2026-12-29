@@ -1,0 +1,4 @@
+# The Python packed in the release archives: "<os> <sha256> <url>". Windows: python.org embeddable package; Linux:
+# astral-sh/python-build-standalone install_only_stripped.
+windows 4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+linux 482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz

@@ -351,9 +351,12 @@ PPC_FUNC(__imp__ExCreateThread) {
             fprintf(stderr, "[tov] thread start 0x%08x has no recompiled function\n", entry);
             _exit(4);
         }
-        const uint32_t r = startup ? tov::CallGuest(fn, routine, context, raw->cpu) : tov::CallGuest(fn, context, 0, raw->cpu);
-        tov::Log("guest thread routine 0x%08x returned 0x%x\n", routine, r);
-        FinishThread(raw, r);
+        try {
+            const uint32_t r = startup ? tov::CallGuest(fn, routine, context, raw->cpu) : tov::CallGuest(fn, context, 0, raw->cpu);
+            tov::Log("guest thread routine 0x%08x returned 0x%x\n", routine, r);
+            FinishThread(raw, r);
+        } catch (const tov::host::ThreadExit&) {
+        }
     });
     const uint32_t h = NewHandle(o);
     tov::Log("ExCreateThread -> 0x%x start 0x%08x routine 0x%08x suspended=%d flags 0x%x lr 0x%llx\n", h, startup, routine, int(o->suspended), flags, (unsigned long long)ctx.lr);
@@ -385,7 +388,7 @@ PPC_FUNC(__imp__KeSetAffinityThread) {
 PPC_FUNC(__imp__ExTerminateThread) {
     tov::Log("ExTerminateThread(0x%x)\n", ctx.r3.u32);
     if (t_self) FinishThread(t_self, ctx.r3.u32);
-    tov::host::ExitThread();
+    throw tov::host::ThreadExit{};
 }
 
 // KeDelayExecutionThread(mode, alertable, interval*)

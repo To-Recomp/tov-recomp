@@ -103,7 +103,7 @@ void TestRecompiler::RecompileTests(const char* srcDirectoryPath, const char* ds
     fmt::println(file, "#define PPC_CONFIG_H_INCLUDED");
     fmt::println(file, "#include <ppc_context.h>");
     fmt::println(file, "#ifdef _WIN32");
-    fmt::println(file, "#include <Windows.h>");
+    fmt::println(file, "#include <windows.h>");
     fmt::println(file, "#else");
     fmt::println(file, "#include <sys/mman.h>");
     fmt::println(file, "#endif");

@@ -86,7 +86,6 @@ void DiscardPages(void* p, size_t size) {
 }
 
 uint32_t ThreadId() { return GetCurrentThreadId(); }
-void ExitThread() { ::ExitThread(0); }
 
 int OpenFile(const std::string& path, bool writable, bool directory) {
     // The C runtime cannot open a directory; the descriptor only has to be valid and closable.
@@ -161,7 +160,6 @@ uint8_t* MapGuestSpace() {
 void DiscardPages(void* p, size_t size) { madvise(p, size, MADV_DONTNEED); }  // anonymous private pages read as zero afterwards
 
 uint32_t ThreadId() { return uint32_t(gettid()); }
-void ExitThread() { pthread_exit(nullptr); }
 
 int OpenFile(const std::string& path, bool writable, bool directory) {
     return open(path.c_str(), directory ? O_RDONLY | O_DIRECTORY : (writable ? O_RDWR : O_RDONLY));
