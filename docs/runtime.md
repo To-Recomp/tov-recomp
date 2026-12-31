@@ -44,6 +44,9 @@ waits for a quiet machine: a measurement next to another build is worthless. The
 with 56 MB of vertex fetches, mostly the same ranges twice (predicated tiling): ranges are uploaded once per frame until the command processor reaches a point where
 the game can learn that the GPU read them (`ForgetVertexUploads`). Measured on the Windows test machine (i7-6700K, GTX 980): 30 fps, 29 fps in that street.
 
+For a report from a player's Linux machine (speed or colours), `sh tools/player_report.sh` runs the installed game twice and collects these figures, the clocks,
+the busiest threads, the display settings and the game's own frame.
+
 ## Design
 
 - **Guest memory**: one lazily backed 4 GiB mapping; the PE is copied to `0x82000000`; the indirect-call table the recompiler expects sits right after the image and is filled from `PPCFuncMappings`. Indirect calls go through `tov::CallIndirect`, which names any target with no recompiled function instead of crashing.
