@@ -44,6 +44,12 @@ waits for a quiet machine: a measurement next to another build is worthless. The
 with 56 MB of vertex fetches, mostly the same ranges twice (predicated tiling): ranges are uploaded once per frame until the command processor reaches a point where
 the game can learn that the GPU read them (`ForgetVertexUploads`). Measured on the Windows test machine (i7-6700K, GTX 980): 30 fps, 29 fps in that street.
 
+The game waits for the vertical blank with `Sleep(0)` and for the GPU in a loop, two threads that each took a whole core. On Linux they now block until the
+vertical blank or the command processor announces progress (`WaitProgress`): on two cores, 31 CPU seconds instead of 190 over 90 s of title and demo, same frame
+rate. On Windows they still spin: blocking there, with any timeout tried, gave 29 frames per second instead of 30.
+
+The swapchain takes the sRGB colour space: a Wayland compositor with colour management offers wide ones too, and presenting in one oversaturated the window.
+
 For a report from a player's Linux machine (speed or colours), `sh tools/player_report.sh` runs the installed game twice and collects these figures, the clocks,
 the busiest threads, the display settings and the game's own frame.
 

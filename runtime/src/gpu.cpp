@@ -68,7 +68,7 @@ void WriteRegister(uint32_t index, uint32_t value) {
     g_regs[index] = value;
     if (index >= XE_GPU_REG_SCRATCH_REG0 && index <= XE_GPU_REG_SCRATCH_REG7) {
         const uint32_t reg = index - XE_GPU_REG_SCRATCH_REG0;
-        if ((1u << reg) & g_regs[XE_GPU_REG_SCRATCH_UMSK]) renderer::ForgetVertexUploads(), Store32(GpuAddr(g_regs[XE_GPU_REG_SCRATCH_ADDR]) + reg * 4, value);
+        if ((1u << reg) & g_regs[XE_GPU_REG_SCRATCH_UMSK]) renderer::ForgetVertexUploads(), Store32(GpuAddr(g_regs[XE_GPU_REG_SCRATCH_ADDR]) + reg * 4, value), NotifyProgress();
     } else if (index == XE_GPU_REG_COHER_STATUS_HOST) {
         g_regs[index] |= 0x80000000u;
         renderer::ForgetVertexUploads();  // the title asks for a cache flush: vertex memory changed
@@ -82,6 +82,7 @@ void GpuStore(uint32_t address_with_endian, uint32_t value) {
         Log("GpuStore 0x%08x endian %u value 0x%08x\n", address_with_endian, unsigned(endian), value);
     renderer::ForgetVertexUploads();
     Store32(GpuAddr(address_with_endian & ~3u), Swap32(xenos::GpuSwap(value, endian)));
+    NotifyProgress();
 }
 uint32_t GpuLoad(uint32_t address_with_endian) {
     const auto endian = static_cast<xenos::Endian>(address_with_endian & 3);
@@ -353,6 +354,7 @@ void ExecuteType3(Stream& s, uint32_t packet) {
                 if ((mask & (1u << n)) && g_interrupt_fn) {
                     if (PPCFunc* fn = FunctionAt(g_interrupt_fn)) RunInterrupt(fn, 1, g_interrupt_user, n);
                 }
+            NotifyProgress();
         } break;
         case xenos::PM4_XE_SWAP: {
             const uint32_t magic = s.Read();
@@ -433,6 +435,7 @@ void Run() {
         g_rptr = wptr;
         g_cp_state = 0;
         if (g_writeback) renderer::ForgetVertexUploads(), Store32(g_writeback, g_rptr);
+        NotifyProgress();
     }
 }
 
