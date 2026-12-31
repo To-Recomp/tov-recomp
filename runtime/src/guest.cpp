@@ -2,6 +2,7 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include <condition_variable>
 #include <atomic>
 #include "guest.h"
 #include "host.h"
@@ -162,6 +163,32 @@ uint8_t* ThreadCpuByte() {
     return Ptr<uint8_t>(t_pcr) + 268;  // processor number the thread runs on (PCR+0x10C)
 }
 void SetCurrentCpu(uint32_t cpu) { *ThreadCpuByte() = uint8_t(cpu); }
+
+namespace {
+std::mutex g_progress_mutex;
+std::condition_variable g_progress_cv;
+uint64_t g_progress = 0;
+}  // namespace
+
+void NotifyProgress() {
+    {
+        std::lock_guard<std::mutex> lock(g_progress_mutex);
+        ++g_progress;
+    }
+    g_progress_cv.notify_all();
+}
+
+void WaitProgress() {
+#ifdef _WIN32
+    // Blocking here, with any timeout tried, lost frames on Windows (29 instead of 30 a second): the loops stay busy.
+    std::this_thread::yield();
+#else
+    thread_local uint64_t seen = 0;
+    std::unique_lock<std::mutex> lock(g_progress_mutex);
+    g_progress_cv.wait_for(lock, std::chrono::milliseconds(1), [] { return g_progress != seen; });
+    seen = g_progress;
+#endif
+}
 
 uint32_t RunInterrupt(PPCFunc* fn, uint32_t source, uint32_t user_data, uint32_t cpu) {
     static std::mutex per_cpu[8];

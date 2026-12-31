@@ -394,8 +394,19 @@ PPC_FUNC(__imp__ExTerminateThread) {
 // KeDelayExecutionThread(mode, alertable, interval*)
 PPC_FUNC(__imp__KeDelayExecutionThread) {
     const int64_t t = ctx.r5.u32 ? static_cast<int64_t>(tov::Load64(ctx.r5.u32)) : 0;
-    std::this_thread::sleep_for(std::chrono::nanoseconds(t < 0 ? -t * 100 : 0));
+    // Sleep(0) is how the game waits for the next vblank, in a loop. On the console that costs one hardware thread of
+    // six; here it would hold a whole core, and a two-core PC needs it to draw. Block until there is news.
+    if (t < 0) std::this_thread::sleep_for(std::chrono::nanoseconds(-t * 100));
+    else tov::WaitProgress();
     Ret(ctx, tov::kStatusSuccess);
+}
+
+// Direct3D's wait for the GPU (x360-jp address): the game calls it in a loop for as long as it returns non-zero. Its
+// only pause is db16cyc, which recompiles to nothing, so the render thread would spin on a core.
+extern "C" PPC_FUNC(__imp__sub_820B4A60);
+PPC_FUNC(sub_820B4A60) {
+    __imp__sub_820B4A60(ctx, base);
+    if (ctx.r3.u32) tov::WaitProgress();
 }
 
 // KeQueryPerformanceFrequency(LARGE_INTEGER*): the 360 time base runs at 50 MHz.

@@ -554,9 +554,14 @@ void CreateSwapchain() {
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(n);
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &n, formats.data());
+    // The game's pixels are sRGB. A Wayland compositor with colour management offers the same format in wide
+    // colour spaces too, and presenting in one of those oversaturates the whole window.
     VkSurfaceFormatKHR chosen = formats[0];
     for (auto& f : formats)
-        if (f.format == VK_FORMAT_B8G8R8A8_UNORM) chosen = f;
+        if (f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+            (chosen.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR || f.format == VK_FORMAT_B8G8R8A8_UNORM))
+            chosen = f;
+    std::fprintf(stderr, "[tov] swapchain format %d, colour space %d (%u offered)\n", chosen.format, chosen.colorSpace, n);
     g_sc_format = chosen.format;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_gpu, g_surface, &n, nullptr);
     std::vector<VkPresentModeKHR> modes(n);

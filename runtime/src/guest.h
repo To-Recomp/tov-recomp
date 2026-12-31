@@ -49,6 +49,11 @@ uint32_t CallGuest(PPCFunc* fn, uint32_t r3 = 0, uint32_t r4 = 0, uint32_t cpu =
 // Delivers an interrupt: runs the guest handler on the calling host thread as processor `cpu`, one handler at a time per processor
 // (the console serialises the interrupts of a processor; the title's handlers rely on it).
 uint32_t RunInterrupt(PPCFunc* fn, uint32_t source, uint32_t user_data, uint32_t cpu);
+// What the game's busy loops wait for is produced by the vertical blank and the command processor, which announce it
+// with NotifyProgress. On Linux WaitProgress returns at once if anything was announced since the calling thread's last
+// call, else at the next announcement, or after 1 ms. On Windows it only yields.
+void NotifyProgress();
+void WaitProgress();
 // Moves the calling host thread to a processor number (KeSetAffinityThread on itself).
 void SetCurrentCpu(uint32_t cpu);
 // The byte holding the calling thread's processor number; another thread may write it to move this one (KeSetAffinityThread).
