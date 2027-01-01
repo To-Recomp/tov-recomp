@@ -2,6 +2,7 @@
 // emulation): draws render into them, a resolve copies the covered rectangle into a host image registered under the
 // destination memory address, and textures fetched from that address sample the host image. Swap presents the resolved
 // front buffer. State mapping follows Xenia's draw_util / pipeline cache (BSD 3-clause). GPL v3, see ../../LICENSE.
+#include "index_copy.h"
 #include "renderer.h"
 #include "menu.h"
 #include "settings.h"
@@ -19,6 +20,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <chrono>
 #include <thread>
@@ -1188,9 +1190,16 @@ uint64_t HashGuest(uint32_t addr, uint32_t bytes) {
     const uint64_t* p = Ptr<uint64_t>(addr);
     const size_t words = bytes / 8;
     const size_t step = words > (1u << 19) ? words / (1u << 19) : 1;
-    uint64_t h = 1469598103934665603ull;
-    for (size_t i = 0; i < words; i += step) h = (h ^ p[i]) * 1099511628211ull;
-    return h;
+    constexpr uint64_t kSeed = 1469598103934665603ull, kPrime = 1099511628211ull;
+    // Four independent FNV chains: one chain waits for each multiplication before the next, and this runs over every
+    // texture of every frame.
+    uint64_t h[4] = {kSeed, kSeed ^ 1, kSeed ^ 2, kSeed ^ 3};
+    size_t i = 0;
+    for (; i + 3 * step < words; i += 4 * step)
+        for (size_t lane = 0; lane < 4; ++lane) h[lane] = (h[lane] ^ p[i + lane * step]) * kPrime;
+    for (; i < words; i += step) h[0] = (h[0] ^ p[i]) * kPrime;
+    for (size_t lane = 1; lane < 4; ++lane) h[0] = (h[0] ^ std::rotl(h[lane], int(16 * lane))) * kPrime;
+    return h[0];
 }
 
 // replicate_r: the image holds one channel, which every guest colour component reads.
@@ -1432,7 +1441,8 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         if (!((color_mask_reg >> (4 * i)) & 0xF)) written &= ~(1u << i);
     if (!written) written = 1;
     // Textures first: uploading ends any active rendering pass.
-    std::vector<std::pair<uint32_t, Bound>> bound;
+    static std::vector<std::pair<uint32_t, Bound>> bound;  // static, like the descriptor arrays below: no allocation per draw
+    bound.clear();
     std::optional<Timed> timed_textures;
     timed_textures.emplace(g_stats.textures);
     for (const TranslatedShader* sh : {vs, ps})  // vertex shaders fetch textures too (displacement, skinning data)
@@ -1615,22 +1625,28 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     uint32_t draw_count = num_indices;
     bool indexed = index != nullptr;
     VkIndexType idx_type = VK_INDEX_TYPE_UINT16;
-    if (indexed || quad) {
-        std::vector<uint32_t> src(num_indices);
+    if (indexed && !quad && !index->is_32bit) {
+        const uint32_t base = GpuAddr(index->guest_base);
+        const uint32_t n = std::min(num_indices, index->length / 2);
+        uint16_t* dst = reinterpret_cast<uint16_t*>(RingAlloc(num_indices * 2ull, 4, &idx_off));
+        const uint16_t reset = key.restart ? uint16_t(g_regs[XE_GPU_REG_VGT_MULTI_PRIM_IB_RESET_INDX]) : uint16_t(0xFFFF);
+        CopyIndices16(dst, Ptr<uint8_t>(base), base, n, uint32_t(index->endian), reset);
+        std::fill(dst + n, dst + num_indices, uint16_t(0));
+        sys = reinterpret_cast<SystemConstants*>(g_frames[g_frame].ring.map + ubo_off);
+    } else if (indexed || quad) {
+        // 32-bit indices, and quad lists, which become triangle lists.
+        static std::vector<uint32_t> src, out;
+        src.assign(num_indices, 0);
         if (indexed) {
             const uint32_t base = GpuAddr(index->guest_base);
-            const uint32_t bytes = index->is_32bit ? 4 : 2;
-            const uint32_t n = std::min(num_indices, index->length / bytes);
-            for (uint32_t i = 0; i < n; ++i) {
-                if (bytes == 4) {
-                    uint32_t raw = __builtin_bswap32(Load32(base + 4 * i));
-                    src[i] = xenos::GpuSwap(raw, xenos::Endian(index->endian));
-                } else {
-                    // 16-bit indices are swapped in pairs: fetch the aligned word, swap, take the half.
-                    const uint32_t word_addr = (base + 2 * i) & ~3u;
-                    uint32_t raw = xenos::GpuSwap(__builtin_bswap32(Load32(word_addr)), xenos::Endian(index->endian));
-                    src[i] = ((base + 2 * i) & 2) ? (raw >> 16) : (raw & 0xFFFF);
-                }
+            const uint32_t n = std::min(num_indices, index->length / (index->is_32bit ? 4u : 2u));
+            if (index->is_32bit) {
+                CopySwapped(reinterpret_cast<uint8_t*>(src.data()), Ptr<uint8_t>(base), n, xenos::Endian(index->endian));
+            } else {
+                static std::vector<uint16_t> halves;
+                halves.resize(n);
+                CopyIndices16(halves.data(), Ptr<uint8_t>(base), base, n, uint32_t(index->endian), 0xFFFF);
+                std::copy(halves.begin(), halves.end(), src.begin());
             }
         } else {
             for (uint32_t i = 0; i < num_indices; ++i) src[i] = i;
@@ -1640,19 +1656,18 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
             for (auto& v : src)
                 if (v == reset) v = 0xFFFFFFFFu;
         }
-        std::vector<uint32_t> out;
         if (quad) {
+            out.clear();
             for (uint32_t q = 0; q + 3 < num_indices; q += 4) {
                 const uint32_t a = src[q], b = src[q + 1], c = src[q + 2], d = src[q + 3];
                 out.insert(out.end(), {a, b, c, a, c, d});
             }
-        } else {
-            out = std::move(src);
         }
+        const std::vector<uint32_t>& list = quad ? out : src;
         idx_type = VK_INDEX_TYPE_UINT32;
-        draw_count = uint32_t(out.size());
-        uint8_t* dst = RingAlloc(out.size() * 4ull, 4, &idx_off);
-        memcpy(dst, out.data(), out.size() * 4);
+        draw_count = uint32_t(list.size());
+        uint8_t* dst = RingAlloc(list.size() * 4ull, 4, &idx_off);
+        memcpy(dst, list.data(), list.size() * 4);
         indexed = true;
         sys = reinterpret_cast<SystemConstants*>(g_frames[g_frame].ring.map + ubo_off);
     }
@@ -1666,8 +1681,10 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &g_set1_layout;
         if (vkAllocateDescriptorSets(g_dev, &ai, &set1) != VK_SUCCESS) { static int w = 0; if (w++ < 3) fprintf(stderr, "[tov] texture descriptor pool exhausted, draw dropped\n"); return; }
-        std::vector<VkDescriptorImageInfo> infos(bound.size());
-        std::vector<VkWriteDescriptorSet> writes(bound.size());
+        static std::vector<VkDescriptorImageInfo> infos;
+        static std::vector<VkWriteDescriptorSet> writes;
+        infos.resize(bound.size());
+        writes.resize(bound.size());
         for (size_t i = 0; i < bound.size(); ++i) {
             infos[i] = {bound[i].second.sampler, bound[i].second.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
