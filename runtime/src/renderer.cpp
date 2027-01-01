@@ -287,14 +287,24 @@ void EndRendering() {
     g_rendering = false;
 }
 
-// Ranges already uploaded to the frame ring, by address, size and endian mode. An entry is valid while its generation is
-// the current one; ForgetVertexUploads and a new frame start a new generation.
+// Ranges already uploaded to the frame ring, keyed by dword address, then size and endian mode (so ordered by address).
+// An entry lives until a new frame or a coherency request over its bytes (InvalidateVertexUploads).
 struct VertexUpload {
     VkDeviceSize offset;
-    uint64_t generation;
+    uint64_t source_hash;  // of the guest bytes, only with TOV_GPU_VERIFY_VERTICES
 };
-std::unordered_map<uint64_t, VertexUpload> g_vertex_uploads;
-uint64_t g_vertex_generation = 1;
+std::map<uint64_t, VertexUpload> g_vertex_uploads;
+uint32_t g_largest_vertex_upload = 0;  // bytes; bounds how far below a range an overlapping entry can start
+
+// TOV_GPU_VERIFY_VERTICES=1: every reuse compares the guest bytes with those that were copied; a stale reuse means vertex
+// memory changed without a coherency request over it.
+const bool g_verify_vertices = getenv("TOV_GPU_VERIFY_VERTICES") != nullptr;
+uint64_t g_vertex_reuses = 0, g_stale_vertex_reuses = 0;
+uint64_t HashWords(const uint32_t* p, size_t words) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < words; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
 
 // TOV_GPU_STATS=1: every 5 s, frames per second and, per frame, the draws, the vertex data copied and the time the
 // command processor spends in draws (of which textures and vertex copies) and in swaps.
@@ -305,6 +315,9 @@ struct Stats {
     uint64_t frames = 0, draws = 0, vertex_bytes = 0;
     Clock::duration draw{}, textures{}, vertices{}, swap{}, resolve{}, gpu_wait{};
     void EndFrame() {
+        static uint64_t checked_frames = 0;
+        if (g_verify_vertices && ++checked_frames % 600 == 0)
+            fprintf(stderr, "[tov] vertex reuse check: %llu reuses, %llu stale\n", (unsigned long long)g_vertex_reuses, (unsigned long long)g_stale_vertex_reuses);
         if (!on) return;
         ++frames;
         const double s = std::chrono::duration<double>(Clock::now() - since).count();
@@ -339,7 +352,7 @@ void BeginFrame() {
     }
     VK_CHECK(vkResetDescriptorPool(g_dev, f.sampler_pool, 0));
     f.ring_offset = 0;
-    ++g_vertex_generation;
+    g_vertex_uploads.clear();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(f.cmd, &bi));
@@ -404,6 +417,17 @@ void CopySwapped(uint8_t* dst, const uint8_t* src, size_t words, xenos::Endian e
         case xenos::Endian::k16in32: return CopySwappedAs<xenos::Endian::k16in32>(dst, src, words);
         default: memcpy(dst, src, 4 * words);
     }
+}
+
+// Copies the float constants `shader` can read (all 256 of its stage when it indexes them dynamically) from the registers
+// into the same places of the block; `first` is the stage's base.
+void CopyFloatConstants(SystemConstants* sys, const xe::gpu::Shader& shader, uint32_t first) {
+    const auto& map = shader.constant_register_map();
+    for (uint32_t word = 0; word < 4; ++word)
+        for (uint64_t bits = map.float_bitmap[word]; bits; bits &= bits - 1) {
+            const uint32_t i = first + 64 * word + uint32_t(__builtin_ctzll(bits));
+            memcpy(sys->float_constants[i], &g_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * i], 16);
+        }
 }
 
 uint8_t* RingAlloc(VkDeviceSize size, VkDeviceSize align, VkDeviceSize* offset) {
@@ -1527,14 +1551,17 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     // Constants.
     VkDeviceSize ubo_off;
     auto* sys = reinterpret_cast<SystemConstants*>(RingAlloc(sizeof(SystemConstants), 256, &ubo_off));
-    memset(sys, 0, sizeof(*sys));
-    memcpy(sys->float_constants, &g_regs[XE_GPU_REG_SHADER_CONSTANT_000_X], sizeof(sys->float_constants));
+    // Only what the shaders read is written: the whole block is 10 KB, 25 MB a frame in a town.
+    CopyFloatConstants(sys, *vs->shader, 0);
+    CopyFloatConstants(sys, *ps->shader, kFloatConstantsPerStage);
     memcpy(sys->bool_constants, &g_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], sizeof(sys->bool_constants));
     memcpy(sys->loop_constants, &g_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], sizeof(sys->loop_constants));
     for (int i = 0; i < 3; ++i) { sys->ndc_scale[i] = ndc_scale[i]; sys->ndc_offset[i] = ndc_off[i]; }
     sys->ndc_scale[3] = 1.0f;
+    sys->ndc_offset[3] = 0.0f;
     const auto cc = Reg<reg::RB_COLORCONTROL>(XE_GPU_REG_RB_COLORCONTROL);
     sys->flags[0] = (cc.alpha_test_enable ? 0x100u : 0u) | uint32_t(cc.alpha_func);
+    sys->flags[1] = sys->flags[2] = sys->flags[3] = 0;
     if (Reg<reg::SQ_PROGRAM_CNTL>(XE_GPU_REG_SQ_PROGRAM_CNTL).param_gen) {
         sys->flags[0] |= 0x200u | (uint32_t(Reg<reg::SQ_CONTEXT_MISC>(XE_GPU_REG_SQ_CONTEXT_MISC).param_gen_pos) << 16);
         if (mode.vtx_window_offset_enable) {
@@ -1545,6 +1572,7 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         sys->flags[3] = targets.sx | (targets.sy << 8);
     }
     sys->alpha_ref[0] = F32(g_regs[XE_GPU_REG_RB_ALPHA_REF]);
+    sys->alpha_ref[1] = sys->alpha_ref[2] = sys->alpha_ref[3] = 0.0f;
     // Vertex buffers: each fetch constant the vertex shader reads is copied (endian swapped) into the frame ring.
     for (const auto& vb : vs->shader->vertex_bindings()) {
         xenos::xe_gpu_vertex_fetch_t vf;
@@ -1552,16 +1580,21 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
         if (vf.type != xenos::FetchConstantType::kVertex || !vf.size) continue;
         const uint32_t base = GpuAddr(vf.address * 4);
         const uint64_t range = (uint64_t(vf.address) << 32) | (uint64_t(vf.size) << 2) | uint64_t(vf.endian);
-        VertexUpload& upload = g_vertex_uploads[range];
-        if (upload.generation != g_vertex_generation) {
+        auto upload = g_vertex_uploads.find(range);
+        if (upload == g_vertex_uploads.end()) {
             VkDeviceSize at;
-            uint8_t* dst = RingAlloc(vf.size * 4ull, 16, &at);  // may flush the ring, which starts a new generation
+            uint8_t* dst = RingAlloc(vf.size * 4ull, 16, &at);  // may flush the ring, which empties g_vertex_uploads
             const Timed timed{g_stats.vertices};
             g_stats.vertex_bytes += vf.size * 4ull;
             CopySwapped(dst, Ptr<uint8_t>(base), vf.size, vf.endian);
-            upload = {at, g_vertex_generation};
+            g_largest_vertex_upload = std::max(g_largest_vertex_upload, uint32_t(vf.size) * 4);
+            upload = g_vertex_uploads.emplace(range, VertexUpload{at, g_verify_vertices ? HashWords(Ptr<uint32_t>(base), vf.size) : 0}).first;
+        } else if (g_verify_vertices) {
+            ++g_vertex_reuses;
+            if (upload->second.source_hash != HashWords(Ptr<uint32_t>(base), vf.size) && g_stale_vertex_reuses++ < 20)
+                fprintf(stderr, "[tov] stale vertex reuse: frame %llu address %08x %u bytes\n", (unsigned long long)g_frame_counter, unsigned(vf.address) * 4, unsigned(vf.size) * 4);
         }
-        const VkDeviceSize off = upload.offset;
+        const VkDeviceSize off = upload->second.offset;
         const uint8_t* dst = g_frames[g_frame].ring.map + off;  // read only by the trace below
         if (Tracing() && g_frame_counter >= TraceFrame() && g_frame_counter < TraceFrame() + 2) {
             fprintf(stderr, "[vb f150] fc %u addr %08x size %u endian %u:", vb.fetch_constant, vf.address * 4, unsigned(vf.size), unsigned(vf.endian));
@@ -1733,7 +1766,16 @@ void Draw(const TranslatedShader* vs, const TranslatedShader* ps, uint32_t prim_
     ClearAliasedTargets(rect && ps->samplers.empty() && !depth_only, targets);
 }
 
-void ForgetVertexUploads() { ++g_vertex_generation; }
+void InvalidateVertexUploads(uint32_t address, uint32_t bytes) {
+    if (!bytes) return;
+    const uint32_t lo = address & 0x1FFFFFFF, hi = lo + bytes;
+    const uint32_t from = lo > g_largest_vertex_upload ? lo - g_largest_vertex_upload : 0;
+    for (auto it = g_vertex_uploads.lower_bound(uint64_t(from / 4) << 32); it != g_vertex_uploads.end();) {
+        const uint32_t start = uint32_t(it->first >> 32) * 4, size = uint32_t((it->first >> 2) & 0x3FFFFFFF) * 4;
+        if (start >= hi) break;
+        it = start + size > lo ? g_vertex_uploads.erase(it) : std::next(it);
+    }
+}
 
 void Resolve() {
     const Timed timed{g_stats.resolve};
