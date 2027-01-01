@@ -41,8 +41,12 @@ F1, the pad's Guide button or Back + Start open the settings menu of every To-Re
 `TOV_GPU_STATS=1` prints every 5 s the frames per second and, per frame, the draws, the vertex megabytes copied and the command processor's time (draws, of which
 textures and vertex copies; resolves; swaps; waits for the GPU). `tools/windows_run.sh` also records the machine's load and the game's busiest threads (`load.txt`), and
 waits for a quiet machine: a measurement next to another build is worthless. The title runs at 30 frames per second. A lower-quarter street draws 2100 times a frame
-with 56 MB of vertex fetches, mostly the same ranges twice (predicated tiling): ranges are uploaded once per frame until the command processor reaches a point where
-the game can learn that the GPU read them (`ForgetVertexUploads`). Measured on the Windows test machine (i7-6700K, GTX 980): 30 fps, 29 fps in that street.
+and fetches the same vertex ranges several times a frame (predicated tiling among others). Each range is copied to upload memory once per frame, and copied again only
+after the title asks for a vertex cache flush over it (`COHER_STATUS_HOST` with base and size), which real hardware requires before drawing rewritten vertices.
+Dropping every copy whenever the GPU could have told the game anything (fences, waits, interrupts) copied 40 MB a frame in the lower quarter instead of 10, with
+no byte changed. `TOV_GPU_VERIFY_VERTICES=1` found no stale reuse in that street (4.2 million reuses) nor in the title's demo battles (4.6 million). Of the float
+constants, only those a shader reads are written. A CPU with a small cache pays for every byte moved: on a desktop with 96 MB of L3 the same work looks cheap.
+Measured on the Windows test machine (i7-6700K, GTX 980) before these two changes: 30 fps, 29 fps in that street.
 
 The game waits for the vertical blank with `Sleep(0)` and for the GPU in a loop, two threads that each took a whole core. On Linux they now block until the
 vertical blank or the command processor announces progress (`WaitProgress`): on two cores, 31 CPU seconds instead of 190 over 90 s of title and demo, same frame
@@ -91,6 +95,7 @@ resolves, textures of frames 150-151), `TOV_GPU_PKTLOG=1`, `TOV_GPU_REGLOG=1`,
 `TOV_GPU_TRACE=<frame>` (draws, resolves and EDRAM owners of that frame), `-DTOV_TRACE_FILE=<list>` at build
 time for guest function tracing (`src/trace.cpp`), `TOV_GPU_DRAWS=<frame>:<first>-<last>[+<step>]` (keep only those draws of a frame,
 and of the following frames with `+<step>` more each, to find the draw that makes an image wrong),
+`TOV_GPU_VERIFY_VERTICES=1` (vertex copies are reused within a frame until a coherency request covers them: this reports any reuse whose guest bytes changed),
 `TOV_GPU_DUMP_TEX=<dir>` (with `TOV_GPU_TRACE=<frame>`: the 8-bit RGBA textures of that frame as PPM), `TOV_GPU_BINLOG=1` (predicated draws),
 `TOV_INPUT_SCRIPT=<frame>:<button>:<frames>,...` (presses buttons at presented-frame numbers; `a b x y start back up down left right lb rb`;
 for automated tests, say so in a report when a state was reached this way).
